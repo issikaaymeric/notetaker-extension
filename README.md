@@ -20,7 +20,7 @@ A Chrome Manifest V3 learning assistant that captures YouTube captions or user-i
 - Final transcript segments are saved to MongoDB as they arrive.
 - Audio capture requires a Deepgram API key on the backend.
 
-The extension captures the selected browser tab's audio, not the microphone. The user must start capture intentionally. Use headphones to reduce room-audio bleed into the tab audio.
+The extension captures audio playing inside the selected Chrome tab, not microphone input. No microphone permission is requested. The user must start capture intentionally. For Google Meet or Zoom, open the meeting in a regular Chrome tab and start capture while that tab is active. The desktop Zoom application and audio from other applications are not captured. Browser-protected pages (such as `chrome://` pages) cannot be captured.
 
 ## Phase 5 — Intelligent fact-checking
 
@@ -112,7 +112,7 @@ Check `http://127.0.0.1:8000/health`.
 ## Current limitations
 
 - Audio transcription and web fact-checking require their respective provider API keys.
-- Audio capture is tab audio, not microphone capture; Meet/Zoom support depends on capturing their browser tab.
+- Audio capture is tab audio, not microphone capture; Meet/Zoom support depends on capturing their browser tab. The meeting must be running in the active Chrome tab; the desktop Zoom app is outside the extension's capture scope.
 - Deepgram and Tavily calls have provider usage costs/limits.
 - Claim extraction is capped at five claims per request to control latency and API usage.
 - YouTube caption selectors can change and need continued testing.
