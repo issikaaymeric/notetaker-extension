@@ -11,8 +11,7 @@
     "offscreen"
   ],
   "host_permissions": [
-    "http://localhost:8000/*",
-    "ws://localhost:8000/*"
+    "http://localhost:8000/*"
   ],
   "background": {
     "service_worker": "assets/background.js",
@@ -35,6 +34,5 @@
       ],
       "run_at": "document_idle"
     }
-  ],
-  "offscreen_document": "offscreen.html"
-}\n
+  ]
+}
