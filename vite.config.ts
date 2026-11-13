@@ -1,6 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const rootDir = fileURLToPath(new URL(".", import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
@@ -10,10 +13,10 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        sidepanel: resolve(__dirname, "index.html"),
-        popup: resolve(__dirname, "popup.html"),
-        background: resolve(__dirname, "src/background.ts"),
-        youtube: resolve(__dirname, "src/content/youtube.ts")
+        sidepanel: resolve(rootDir, "index.html"),
+        popup: resolve(rootDir, "popup.html"),
+        background: resolve(rootDir, "src/background.ts"),
+        youtube: resolve(rootDir, "src/content/youtube.ts")
       },
       output: {
         entryFileNames: (chunk) => chunk.name === "background" || chunk.name === "youtube"
