@@ -64,8 +64,8 @@ Check `http://127.0.0.1:8000/health`.
 1. Start the backend and load the unpacked extension.
 2. Open a YouTube lecture and turn on captions.
 3. Open the extension side panel.
-4. Wait for caption text to appear, then choose **Create session**.
-5. Choose **Save transcript**, then **Generate study notes**.
+4. Open the extension side panel. A session is created automatically when the first caption arrives.
+5. Captions are saved incrementally to MongoDB. Choose **Generate study notes** when you are ready.
 
 ## MongoDB collections
 
@@ -73,12 +73,17 @@ Check `http://127.0.0.1:8000/health`.
 - `transcript_chunks`: one document per caption event, uniquely indexed by `sessionId + chunkId`.
 - `notes`: one generated notes document per session, updated on regeneration.
 
+## Session retrieval API
+
+- `GET /api/sessions?limit=20` lists the latest sessions (maximum 100).
+- `GET /api/sessions/{session_id}/transcript?limit=2000` retrieves saved transcript chunks (maximum 5,000).
+
 Transcript events are stored separately instead of growing an unbounded array in the session document.
 
 ## Current MVP limitations
 
 - YouTube caption selectors can change; the adapter needs testing against real videos and YouTube's live navigation.
 - Captions must be enabled manually. This phase does not perform microphone/audio transcription.
-- Session creation and transcript saving are currently user-triggered.
+- The side panel does not yet include a session-history browser; the backend now exposes session and transcript retrieval endpoints for the next UI iteration.
 - Authentication, multi-user authorization, web fact-checking, Meet/Zoom adapters, audio capture, exports and production deployment are later phases.
 - The API is intended for local development and is not production-hardened yet.
