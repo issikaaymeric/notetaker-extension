@@ -1,14 +1,17 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
+import time
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pymongo import UpdateOne
 
 from .database import connect_database, close_database
-from .schemas import SessionCreate, TranscriptBatch
-from .ai import generate_study_notes
+from .schemas import SessionCreate, TranscriptBatch, StudyNotes
+from .ai import generate_study_notes, prepare_transcript, stream_study_notes
 
 
 @asynccontextmanager
@@ -18,10 +21,10 @@ async def lifespan(app: FastAPI):
     await close_database()
 
 
-app = FastAPI(title="Study Notes AI API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Study Notes AI API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?|chrome-extension://.*",
+    allow_origin_regex=r"https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?|chrome-extension://.*",
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],
@@ -121,27 +124,15 @@ async def save_transcript(session_id: str, payload: TranscriptBatch):
     return {"received": len(operations), "deduplicated": True}
 
 
-@app.post("/api/sessions/{session_id}/generate-notes")
-async def create_notes(session_id: str):
-    session = await app.state.db.sessions.find_one({"_id": session_id})
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found.")
-
+async def _load_transcript(session_id: str) -> str:
     cursor = app.state.db.transcript_chunks.find(
         {"sessionId": session_id}, {"_id": 0, "text": 1, "timestamp": 1}
     ).sort("timestamp", 1)
-    chunks = await cursor.to_list(length=2000)
-    transcript = "\n".join(item["text"] for item in chunks)
-    if not transcript.strip():
-        raise HTTPException(status_code=400, detail="The session has no transcript yet.")
-    if len(transcript) > 80000:
-        transcript = transcript[-80000:]
+    chunks = await cursor.to_list(length=5000)
+    return "\n".join(item["text"] for item in chunks)
 
-    try:
-        notes = await generate_study_notes(transcript)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="AI note generation failed. Check backend logs and DeepSeek configuration.") from exc
 
+async def _persist_notes(session_id: str, notes: StudyNotes) -> dict:
     now = datetime.now(timezone.utc)
     note_document = {
         "sessionId": session_id,
@@ -152,6 +143,61 @@ async def create_notes(session_id: str):
         {"sessionId": session_id}, {"$set": note_document}, upsert=True
     )
     return {"sessionId": session_id, "notes": notes.model_dump(), "updatedAt": now.isoformat()}
+
+
+@app.post("/api/sessions/{session_id}/generate-notes")
+async def create_notes(session_id: str):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    transcript = await _load_transcript(session_id)
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="The session has no transcript yet.")
+    try:
+        notes = await generate_study_notes(transcript)
+        return await _persist_notes(session_id, notes)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="AI note generation failed. Check backend logs and DeepSeek configuration.",
+        ) from exc
+
+
+@app.post("/api/sessions/{session_id}/generate-notes/stream")
+async def create_notes_stream(session_id: str):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    transcript = await _load_transcript(session_id)
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="The session has no transcript yet.")
+
+    async def events():
+        started = time.perf_counter()
+        prepared, stats = prepare_transcript(transcript)
+        yield "data: " + json.dumps({"type": "status", "phase": "preparing", "message": "Preparing lecture transcript", "stats": stats}) + "\n\n"
+        output = []
+        try:
+            yield "data: " + json.dumps({"type": "status", "phase": "generating", "message": "DeepSeek is generating your study notes"}) + "\n\n"
+            async for token in stream_study_notes(transcript):
+                output.append(token)
+                yield "data: " + json.dumps({"type": "delta", "text": token}) + "\n\n"
+
+            notes = StudyNotes.model_validate_json("".join(output))
+            yield "data: " + json.dumps({"type": "status", "phase": "saving", "message": "Saving your study notes"}) + "\n\n"
+            result = await _persist_notes(session_id, notes)
+            metrics = {
+                **stats,
+                "generation_seconds": round(time.perf_counter() - started, 2),
+                "output_characters": len("".join(output)),
+            }
+            yield "data: " + json.dumps({"type": "complete", "notes": result["notes"], "updatedAt": result["updatedAt"], "metrics": metrics}) + "\n\n"
+        except Exception:
+            yield "data: " + json.dumps({"type": "error", "message": "AI note generation failed. Check the backend terminal for details."}) + "\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 if __name__ == "__main__":
