@@ -1,12 +1,12 @@
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 from .config import settings
 
-client: AsyncIOMotorClient | None = None
+client: AsyncMongoClient | None = None
 
 
 async def connect_database():
     global client
-    client = AsyncIOMotorClient(settings.mongodb_uri)
+    client = AsyncMongoClient(settings.mongodb_uri)
     database = client[settings.mongodb_database]
     await database.command("ping")
     await database.sessions.create_index("createdAt")
@@ -21,5 +21,5 @@ async def connect_database():
 async def close_database():
     global client
     if client is not None:
-        client.close()
+        await client.close()
         client = None
