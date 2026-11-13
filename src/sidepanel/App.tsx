@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BrainCircuit, Captions, FileText, LoaderCircle, Play, RefreshCw } from "lucide-react";
+import { BrainCircuit, Captions, FileText, LoaderCircle, Play, RefreshCw, Mic, Square, ShieldCheck } from "lucide-react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
 
 const DEFAULT_API = "http://localhost:8000";
@@ -19,7 +19,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [generationText, setGenerationText] = useState("");
   const [generationPhase, setGenerationPhase] = useState("");
-  const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
+  const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);\n  const [recording, setRecording] = useState(false);\n  const [audioStatus, setAudioStatus] = useState("");\n  const [factChecks, setFactChecks] = useState<Array<{ id: string; claim: string; verdict: string; explanation: string; confidence: string; sources: Array<{ title: string; url: string; snippet: string }> }>>([]);\n  const [checkingFacts, setCheckingFacts] = useState(false);
   const apiRef = useRef(DEFAULT_API);
   const sessionRef = useRef<{ sourceUrl: string; id: string } | null>(null);
   const sessionPromiseRef = useRef<{ sourceUrl: string; promise: Promise<string> } | null>(null);
@@ -110,6 +110,58 @@ export default function App() {
     return task;
   }
 
+  async function startAudioCapture() {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !tab.url) throw new Error("Open the lecture tab before starting audio capture.");
+      const response = await fetch(`${apiRef.current}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: tab.title || "Audio lecture", source_url: tab.url })
+      });
+      if (!response.ok) throw new Error("Could not create an audio session: " + await response.text());
+      const session = await response.json() as { id: string };
+      sessionRef.current = { sourceUrl: tab.url, id: session.id };
+      setSessionId(session.id);
+      setTranscript([]);
+      setNotes(null);
+      seenRef.current.clear();
+      const result = await chrome.runtime.sendMessage({
+        type: "START_AUDIO_CAPTURE",
+        tabId: tab.id,
+        sessionId: session.id,
+        apiBaseUrl: apiRef.current
+      }) as { started: boolean; error?: string };
+      if (!result?.started) throw new Error(result?.error || "Could not start tab audio capture.");
+      setRecording(true);
+      setStatus("Audio capture started · speak or play the lecture.");
+    } catch (error) {
+      setAudioStatus(error instanceof Error ? error.message : "Audio capture failed.");
+    }
+  }
+
+  async function stopAudioCapture() {
+    await chrome.runtime.sendMessage({ type: "STOP_AUDIO_CAPTURE" });
+    setRecording(false);
+  }
+
+  async function factCheckLecture() {
+    if (!sessionId) return;
+    setCheckingFacts(true);
+    setFactChecks([]);
+    try {
+      const response = await fetch(`${apiRef.current}/api/sessions/${sessionId}/fact-check`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Fact-checking failed.");
+      setFactChecks(data.factChecks || []);
+      setStatus(`Fact-check complete · ${(data.factChecks || []).length} claims reviewed`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Fact-checking failed.");
+    } finally {
+      setCheckingFacts(false);
+    }
+  }
+
   async function saveTranscript() {
     if (!sessionId) return;
     setBusy(true);
@@ -198,7 +250,7 @@ export default function App() {
             <p key={entry.id}><span>{new Date(entry.timestamp).toLocaleTimeString()}</span>{entry.text}</p>
           )) : <div className="empty-state"><Play size={20} /><p>Open a YouTube lecture and turn on captions.</p></div>}
         </div>
-        <div className="button-row">
+        <div className="button-row">\n          <button className="button secondary" onClick={recording ? stopAudioCapture : startAudioCapture} disabled={busy}>\n            {recording ? <Square size={16} /> : <Mic size={16} />}\n            {recording ? "Stop audio" : "Record tab audio"}\n          </button>
           <button className="button secondary" onClick={saveTranscript} disabled={busy || !sessionId || !transcript.length}>
             Save pending captions
           </button>
@@ -207,7 +259,7 @@ export default function App() {
             {busy ? "Generating notes…" : "Generate study notes"}
           </button>
         </div>
-        <p className="microcopy">{sessionId ? `Session: ${sessionId.slice(0, 8)}…` : "A session is created automatically when the first caption arrives."}</p>
+        {audioStatus && <p className="microcopy">{audioStatus}</p>}\n        <p className="microcopy">Audio capture records the active tab only after you start it. Use headphones to avoid capturing unrelated room audio.</p>\n        <p className="microcopy">{sessionId ? `Session: ${sessionId.slice(0, 8)}…` : "A session is created automatically when the first caption arrives."}</p>
         {busy && <div className="generation-panel">
           <div className="generation-heading"><LoaderCircle className="spin" size={15} /><strong>{generationPhase === "generating" ? "Writing your notes" : generationPhase === "saving" ? "Saving notes" : "Preparing transcript"}</strong></div>
           <p className="generation-hint">You can watch the model's response arrive below.</p>
@@ -224,7 +276,7 @@ export default function App() {
         <h3>Practice questions</h3>{notes.questions.map((item, index) => <div className="question" key={index}><strong>{item.question}</strong><p>{item.answer}</p></div>)}
       </section>}
 
-      <footer><RefreshCw size={13} /> {apiBase} · MongoDB Atlas · DeepSeek</footer>
+      {sessionId && transcript.length > 0 && <section className="notes-card">\n        <div className="section-heading"><ShieldCheck size={17} /><h2>Lecture fact-check</h2></div>\n        <p className="muted">Extract verifiable claims and compare them with external sources. AI assessments are research aids, not definitive proof.</p>\n        <button className="button secondary" onClick={factCheckLecture} disabled={checkingFacts || recording || busy}>\n          {checkingFacts ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}\n          {checkingFacts ? "Checking claims…" : "Verify lecture claims"}\n        </button>\n        {factChecks.map((check) => <div className="concept" key={check.id}>\n          <strong>{check.claim}</strong><p><b>{check.verdict}</b> · {check.confidence} confidence</p><p>{check.explanation}</p>\n          {check.sources.map((source, index) => <p key={index}><a href={source.url} target="_blank" rel="noreferrer">{source.title || source.url}</a><br/><span>{source.snippet}</span></p>)}\n        </div>)}\n      </section>}\n\n      <footer><RefreshCw size={13} /> {apiBase} · MongoDB Atlas · DeepSeek</footer>
     </main>
   );
 }
