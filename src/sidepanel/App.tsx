@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BrainCircuit, Captions, FileText, LoaderCircle, Play, RefreshCw, Mic, Square, ShieldCheck } from "lucide-react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
 
-const DEFAULT_API = "http://localhost:8000";
+const DEFAULT_API = "https://notetaker-extension.onrender.com";
 type CaptionMessage = TranscriptEntry & { sourceUrl?: string; title?: string };
 type FactCheck = {
   id: string;

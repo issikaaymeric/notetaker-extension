@@ -1,8 +1,17 @@
-chrome.runtime.onInstalled.addListener(async () => {
+const PRODUCTION_API = "https://notetaker-extension.onrender.com";
+const LOCAL_API = "http://localhost:8000";
+
+chrome.runtime.onInstalled.addListener(async (details) => {
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   const stored = await chrome.storage.local.get(["apiBaseUrl"]);
-  if (!stored.apiBaseUrl) {
-    await chrome.storage.local.set({ apiBaseUrl: "http://localhost:8000" });
+
+  // New installs use production. Existing installs migrate from the old
+  // localhost default when the extension is updated.
+  if (
+    !stored.apiBaseUrl ||
+    (details.reason === "update" && stored.apiBaseUrl === LOCAL_API)
+  ) {
+    await chrome.storage.local.set({ apiBaseUrl: PRODUCTION_API });
   }
 });
 

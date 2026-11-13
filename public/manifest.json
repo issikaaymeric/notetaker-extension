@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Study Notes AI",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Capture YouTube captions and turn lectures into structured study notes.",
   "permissions": [
     "storage",
@@ -11,7 +11,8 @@
     "offscreen"
   ],
   "host_permissions": [
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "https://notetaker-extension.onrender.com/*"
   ],
   "background": {
     "service_worker": "assets/background.js",
