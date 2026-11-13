@@ -172,7 +172,7 @@ async def create_notes_stream(session_id: str):
 
     async def events():
         started = time.perf_counter()
-        prepared, stats = prepare_transcript(transcript)
+        _, stats = prepare_transcript(transcript)
         yield "data: " + json.dumps({"type": "status", "phase": "preparing", "message": "Preparing lecture transcript", "stats": stats}) + "\n\n"
         output = []
         try:
