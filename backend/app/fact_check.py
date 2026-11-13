@@ -42,7 +42,7 @@ async def _deepseek_json(client: httpx.AsyncClient, prompt: str) -> dict:
     # Accept JSON returned directly, inside Markdown fences, or after brief prose.
     cleaned = content.strip()
     if cleaned.startswith("```"):
-        cleaned = cleaned.split("\\n", 1)[-1]
+        cleaned = cleaned.split("\n", 1)[-1]
         if cleaned.rstrip().endswith("```"):
             cleaned = cleaned.rstrip()[:-3].strip()
 
