@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pymongo import UpdateOne
 
@@ -30,7 +30,51 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "study-notes-api"}
+    return {"status": "ok", "service": "study-notes-api", "database": "connected"}
+
+
+@app.get("/api/sessions")
+async def list_sessions(limit: int = Query(default=20, ge=1, le=100)):
+    cursor = app.state.db.sessions.find(
+        {}, {"_id": 1, "title": 1, "sourceUrl": 1, "createdAt": 1, "updatedAt": 1}
+    ).sort("createdAt", -1).limit(limit)
+    sessions = await cursor.to_list(length=limit)
+    return {
+        "sessions": [
+            {
+                "id": item["_id"],
+                "title": item.get("title", "Untitled session"),
+                "sourceUrl": item.get("sourceUrl"),
+                "createdAt": item["createdAt"].isoformat(),
+                "updatedAt": item["updatedAt"].isoformat(),
+            }
+            for item in sessions
+        ]
+    }
+
+
+@app.get("/api/sessions/{session_id}/transcript")
+async def get_transcript(session_id: str, limit: int = Query(default=2000, ge=1, le=5000)):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    cursor = app.state.db.transcript_chunks.find(
+        {"sessionId": session_id},
+        {"_id": 0, "chunkId": 1, "text": 1, "timestamp": 1, "videoTime": 1},
+    ).sort("timestamp", 1).limit(limit)
+    entries = await cursor.to_list(length=limit)
+    return {
+        "sessionId": session_id,
+        "entries": [
+            {
+                "id": item["chunkId"],
+                "text": item["text"],
+                "timestamp": int(item["timestamp"].timestamp() * 1000),
+                "videoTime": item.get("videoTime"),
+            }
+            for item in entries
+        ],
+    }
 
 
 @app.post("/api/sessions")
