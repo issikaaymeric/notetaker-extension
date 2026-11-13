@@ -23,8 +23,50 @@ async def _deepseek_json(client: httpx.AsyncClient, prompt: str) -> dict:
         },
     )
     response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
-    return json.loads(content)
+    payload = response.json()
+    choices = payload.get("choices") or []
+    if not choices:
+        raise ValueError("DeepSeek returned no choices for a fact-check request.")
+
+    choice = choices[0]
+    message = choice.get("message") or {}
+    content = message.get("content")
+
+    if not isinstance(content, str) or not content.strip():
+        finish_reason = choice.get("finish_reason", "unknown")
+        raise ValueError(
+            "DeepSeek returned an empty response while extracting or assessing claims "
+            f"(finish_reason={finish_reason}). Check the configured model and token limits."
+        )
+
+    # Accept JSON returned directly, inside Markdown fences, or after brief prose.
+    cleaned = content.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\\n", 1)[-1]
+        if cleaned.rstrip().endswith("```"):
+            cleaned = cleaned.rstrip()[:-3].strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError(
+                "DeepSeek returned non-JSON content for a fact-check request "
+                f"(finish_reason={choice.get('finish_reason', 'unknown')})."
+            )
+        try:
+            parsed = json.loads(cleaned[start:end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "DeepSeek returned malformed JSON for a fact-check request "
+                f"(finish_reason={choice.get('finish_reason', 'unknown')})."
+            ) from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError("DeepSeek fact-check response must be a JSON object.")
+    return parsed
 
 
 async def fact_check_session(db, session_id: str, transcript: str) -> list[dict]:
@@ -90,4 +132,7 @@ async def fact_check_session(db, session_id: str, transcript: str) -> list[dict]
 
     if results:
         await db.fact_checks.insert_many(results)
-    return results
+
+    # PyMongo adds an ObjectId _id to each inserted dictionary. Do not expose
+    # those database-only identifiers in the API response.
+    return [{key: value for key, value in item.items() if key != "_id"} for item in results]
