@@ -151,7 +151,7 @@ export default function App() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.id === undefined || !tab.url) throw new Error("Open the lecture tab before starting audio capture.");
-      if (!/^https?:\\/\\//i.test(tab.url)) throw new Error("Chrome can capture audio only from a regular website tab. Open the lecture in its browser tab first.");
+      if (!tab.url.startsWith("https://") && !tab.url.startsWith("http://")) throw new Error("Chrome can capture audio only from a regular website tab. Open the lecture in its browser tab first.");
       const response = await fetch(apiRef.current + "/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
