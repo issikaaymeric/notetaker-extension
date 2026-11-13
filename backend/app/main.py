@@ -1,0 +1,115 @@
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pymongo import UpdateOne
+
+from .database import connect_database, close_database
+from .schemas import SessionCreate, TranscriptBatch
+from .ai import generate_study_notes
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.db = await connect_database()
+    yield
+    await close_database()
+
+
+app = FastAPI(title="Study Notes AI API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?|chrome-extension://.*",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "study-notes-api"}
+
+
+@app.post("/api/sessions")
+async def create_session(payload: SessionCreate):
+    now = datetime.now(timezone.utc)
+    session_id = str(uuid4())
+    document = {
+        "_id": session_id,
+        "title": payload.title,
+        "sourceUrl": payload.source_url,
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    await app.state.db.sessions.insert_one(document)
+    return {"id": session_id, "title": document["title"], "createdAt": now.isoformat()}
+
+
+@app.post("/api/sessions/{session_id}/transcript")
+async def save_transcript(session_id: str, payload: TranscriptBatch):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    now = datetime.now(timezone.utc)
+    operations = []
+    for entry in payload.entries:
+        data = entry.model_dump()
+        operations.append(UpdateOne(
+            {"sessionId": session_id, "chunkId": data["id"]},
+            {"$setOnInsert": {
+                "sessionId": session_id,
+                "chunkId": data["id"],
+                "text": data["text"],
+                "timestamp": datetime.fromtimestamp(data["timestamp"] / 1000, timezone.utc),
+                "videoTime": data.get("videoTime"),
+                "createdAt": now,
+            }},
+            upsert=True,
+        ))
+    if operations:
+        await app.state.db.transcript_chunks.bulk_write(operations, ordered=False)
+    await app.state.db.sessions.update_one(
+        {"_id": session_id}, {"$set": {"updatedAt": now}}
+    )
+    return {"received": len(operations), "deduplicated": True}
+
+
+@app.post("/api/sessions/{session_id}/generate-notes")
+async def create_notes(session_id: str):
+    session = await app.state.db.sessions.find_one({"_id": session_id})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    cursor = app.state.db.transcript_chunks.find(
+        {"sessionId": session_id}, {"_id": 0, "text": 1, "timestamp": 1}
+    ).sort("timestamp", 1)
+    chunks = await cursor.to_list(length=2000)
+    transcript = "\n".join(item["text"] for item in chunks)
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="The session has no transcript yet.")
+    if len(transcript) > 80000:
+        transcript = transcript[-80000:]
+
+    try:
+        notes = await generate_study_notes(transcript)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI note generation failed. Check backend logs and DeepSeek configuration.") from exc
+
+    now = datetime.now(timezone.utc)
+    note_document = {
+        "sessionId": session_id,
+        "notes": notes.model_dump(),
+        "updatedAt": now,
+    }
+    await app.state.db.notes.update_one(
+        {"sessionId": session_id}, {"$set": note_document}, upsert=True
+    )
+    return {"sessionId": session_id, "notes": notes.model_dump(), "updatedAt": now.isoformat()}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=True)
