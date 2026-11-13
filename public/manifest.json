@@ -3,8 +3,16 @@
   "name": "Study Notes AI",
   "version": "0.1.0",
   "description": "Capture YouTube captions and turn lectures into structured study notes.",
-  "permissions": ["storage", "tabs", "sidePanel"],
-  "host_permissions": ["http://localhost:8000/*"],
+  "permissions": [
+    "storage",
+    "tabs",
+    "sidePanel",
+    "tabCapture",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*"
+  ],
   "background": {
     "service_worker": "assets/background.js",
     "type": "module"
@@ -18,8 +26,12 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.youtube.com/*"],
-      "js": ["assets/youtube.js"],
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "assets/youtube.js"
+      ],
       "run_at": "document_idle"
     }
   ]

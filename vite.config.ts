@@ -15,11 +15,12 @@ export default defineConfig({
       input: {
         sidepanel: resolve(rootDir, "index.html"),
         popup: resolve(rootDir, "popup.html"),
+        offscreen: resolve(rootDir, "offscreen.html"),
         background: resolve(rootDir, "src/background.ts"),
         youtube: resolve(rootDir, "src/content/youtube.ts")
       },
       output: {
-        entryFileNames: (chunk) => chunk.name === "background" || chunk.name === "youtube"
+        entryFileNames: (chunk) => ["background", "youtube"].includes(chunk.name)
           ? "assets/[name].js"
           : "assets/[name]-[hash].js",
         chunkFileNames: "assets/chunks/[name]-[hash].js",

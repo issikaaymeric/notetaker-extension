@@ -1,17 +1,21 @@
 from contextlib import asynccontextmanager
+import asyncio
 from datetime import datetime, timezone
 import json
 import time
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pymongo import UpdateOne
+import websockets
 
 from .database import connect_database, close_database
 from .schemas import SessionCreate, TranscriptBatch, StudyNotes
 from .ai import generate_study_notes, prepare_transcript, stream_study_notes
+from .config import settings
+from .fact_check import fact_check_session
 
 
 @asynccontextmanager
@@ -203,3 +207,147 @@ async def create_notes_stream(session_id: str):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=True)
+
+
+
+@app.get("/api/sessions/{session_id}/fact-checks")
+async def get_fact_checks(session_id: str):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    cursor = app.state.db.fact_checks.find(
+        {"sessionId": session_id}, {"_id": 0}
+    ).sort("checkedAt", -1).limit(50)
+    checks = await cursor.to_list(length=50)
+    for check in checks:
+        if check.get("checkedAt"):
+            check["checkedAt"] = check["checkedAt"].isoformat()
+    return {"sessionId": session_id, "factChecks": checks}
+
+
+@app.post("/api/sessions/{session_id}/fact-check")
+async def create_fact_checks(session_id: str):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    if not settings.tavily_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="TAVILY_API_KEY is not configured. Add it to backend/.env to enable source verification.",
+        )
+    transcript = await _load_transcript(session_id)
+    if not transcript.strip():
+        raise HTTPException(status_code=400, detail="The session has no transcript yet.")
+    try:
+        checks = await fact_check_session(app.state.db, session_id, transcript)
+        return {"sessionId": session_id, "factChecks": [
+            {**item, "checkedAt": item["checkedAt"].isoformat()} for item in checks
+        ]}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Fact-checking failed. Check backend logs and provider configuration.",
+        ) from exc
+
+
+@app.websocket("/ws/audio/{session_id}")
+async def transcribe_audio(websocket: WebSocket, session_id: str):
+    await websocket.accept()
+    if not settings.deepgram_api_key:
+        await websocket.send_json({
+            "type": "error",
+            "message": "DEEPGRAM_API_KEY is not configured in backend/.env.",
+        })
+        await websocket.close(code=1011)
+        return
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        await websocket.send_json({"type": "error", "message": "Session not found."})
+        await websocket.close(code=1008)
+        return
+
+    deepgram_url = (
+        "wss://api.deepgram.com/v1/listen?"
+        "model=nova-3&encoding=linear16&sample_rate=16000&channels=1"
+        "&interim_results=true&smart_format=true&punctuate=true&endpointing=300"
+    )
+    try:
+        async with websockets.connect(
+            deepgram_url,
+            additional_headers={"Authorization": f"Token {settings.deepgram_api_key}"},
+            open_timeout=15,
+            close_timeout=5,
+            max_size=None,
+        ) as provider:
+            await websocket.send_json({"type": "status", "message": "Connected to live transcription."})
+
+            async def forward_audio():
+                while True:
+                    packet = await websocket.receive()
+                    if packet.get("type") == "websocket.disconnect":
+                        break
+                    audio = packet.get("bytes")
+                    if audio:
+                        await provider.send(audio)
+                    elif packet.get("text") == "STOP":
+                        await provider.send(json.dumps({"type": "Finalize"}))
+                        break
+
+            async def forward_transcripts():
+                async for raw in provider:
+                    try:
+                        event = json.loads(raw)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    channel = event.get("channel") or {}
+                    alternatives = channel.get("alternatives") or []
+                    transcript_text = (alternatives[0].get("transcript") or "").strip() if alternatives else ""
+                    if not transcript_text:
+                        continue
+                    is_final = bool(event.get("is_final"))
+                    payload = {
+                        "type": "transcript",
+                        "text": transcript_text,
+                        "is_final": is_final,
+                        "speech_final": bool(event.get("speech_final")),
+                        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+                    }
+                    if is_final:
+                        now = datetime.now(timezone.utc)
+                        chunk_id = str(uuid4())
+                        await app.state.db.transcript_chunks.insert_one({
+                            "sessionId": session_id,
+                            "chunkId": chunk_id,
+                            "text": transcript_text,
+                            "timestamp": now,
+                            "createdAt": now,
+                            "source": "tab_audio",
+                        })
+                        await app.state.db.sessions.update_one(
+                            {"_id": session_id}, {"$set": {"updatedAt": now}}
+                        )
+                        payload["id"] = chunk_id
+                    await websocket.send_json(payload)
+
+            audio_task = asyncio.create_task(forward_audio())
+            transcript_task = asyncio.create_task(forward_transcripts())
+            done, pending = await asyncio.wait(
+                {audio_task, transcript_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            for task in done:
+                exception = task.exception()
+                if exception:
+                    raise exception
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "message": "Live transcription connection failed. Check Deepgram credentials and backend logs.",
+            })
+        except Exception:
+            pass
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            pass

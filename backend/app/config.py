@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     deepseek_api_key: str
     deepseek_model: str = "deepseek-flash"
     deepseek_base_url: str = "https://api.deepseek.com"
+    deepgram_api_key: str = ""
+    tavily_api_key: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

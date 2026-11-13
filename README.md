@@ -1,27 +1,51 @@
 # Study Notes AI — Chrome Extension
 
-A Chrome Manifest V3 learning assistant that captures YouTube captions, stores lecture sessions and transcript chunks in MongoDB Atlas, and generates structured study notes with DeepSeek.
+A Chrome Manifest V3 learning assistant that captures YouTube captions or user-initiated tab audio, stores lecture sessions and transcripts in MongoDB Atlas, generates structured study notes with DeepSeek, and checks factual claims against external search evidence.
 
-## Phase 1–3 scope
+## Phase 1–3 — Core study assistant
 
 - Manifest V3 extension with popup and side panel.
 - React + TypeScript + Vite + Tailwind UI.
-- YouTube caption observer that emits newly observed caption segments (captions must be enabled by the user).
+- YouTube caption observer (captions must be enabled by the user).
 - FastAPI backend with MongoDB Atlas persistence.
 - DeepSeek-powered summaries, key points, concepts and retrieval-practice questions.
+- Incremental transcript saving and streamed note generation.
+
+## Phase 4 — Real-time tab-audio transcription
+
+- User explicitly starts and stops capture from the side panel.
+- Chrome `tabCapture` obtains audio from the active tab; an offscreen document processes it.
+- Audio is converted to mono 16 kHz PCM and streamed to the backend over WebSocket.
+- FastAPI proxies the audio stream to Deepgram and forwards interim/final transcript events.
+- Final transcript segments are saved to MongoDB as they arrive.
+- Audio capture requires a Deepgram API key on the backend.
+
+The extension captures the selected browser tab's audio, not the microphone. The user must start capture intentionally. Use headphones to reduce room-audio bleed into the tab audio.
+
+## Phase 5 — Intelligent fact-checking
+
+- DeepSeek extracts up to five externally verifiable claims from the saved lecture transcript.
+- Tavily searches for evidence for each claim.
+- DeepSeek assesses each claim as supported, contradicted, mixed, or unverified, with a confidence label and explanation.
+- Search result titles, snippets and source URLs are stored in MongoDB's `fact_checks` collection and displayed in the side panel.
+
+Fact-check results are research aids, not definitive proof. Review the linked source material before relying on an assessment.
 
 ## Architecture
 
 ```
-Chrome extension (MV3)
-  ├─ YouTube content script → caption changes
-  ├─ Background service worker → extension lifecycle
-  └─ React side panel → session and notes UI
-               │ HTTP
-               ▼
-        FastAPI backend
-          ├─ MongoDB Atlas: sessions, transcript_chunks, notes
-          └─ DeepSeek Chat Completions API
+Chrome MV3 extension
+  ├─ YouTube content script → captions
+  ├─ Background service worker → tabCapture + lifecycle
+  ├─ Offscreen document → PCM audio → backend WebSocket
+  └─ React side panel → transcript, notes, fact-checks
+                 │ HTTP + WebSocket
+                 ▼
+FastAPI backend
+  ├─ MongoDB Atlas: sessions, transcript_chunks, notes, fact_checks
+  ├─ DeepSeek: notes + claim extraction/assessment
+  └─ Deepgram: live speech-to-text
+      Tavily: web search evidence
 ```
 
 ## Run locally
@@ -49,41 +73,47 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Set `MONGODB_URI` and `DEEPSEEK_API_KEY` in `backend/.env`. Never put either secret in the extension or commit a real `.env` file.
+Set the following values in `backend/.env`:
+
+- `MONGODB_URI` and `DEEPSEEK_API_KEY` are required for the core app.
+- `DEEPGRAM_API_KEY` is required for Phase 4 live audio transcription.
+- `TAVILY_API_KEY` is required for Phase 5 web fact-checking.
+
+Never put provider secrets in the extension or commit a real `.env` file.
 
 Start the API:
 
 ```powershell
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn app.main:app --reload --reload-dir app --host 127.0.0.1 --port 8000
 ```
 
 Check `http://127.0.0.1:8000/health`.
 
-### Capture and generate notes
+## API
 
-1. Start the backend and load the unpacked extension.
-2. Open a YouTube lecture and turn on captions.
-3. Open the extension side panel.
-4. Open the extension side panel. A session is created automatically when the first caption arrives.
-5. Captions are saved incrementally to MongoDB. Choose **Generate study notes** when you are ready.
+- `GET /health`
+- `GET /api/sessions?limit=20`
+- `POST /api/sessions`
+- `GET /api/sessions/{session_id}/transcript?limit=2000`
+- `POST /api/sessions/{session_id}/transcript`
+- `POST /api/sessions/{session_id}/generate-notes`
+- `POST /api/sessions/{session_id}/generate-notes/stream`
+- `WS /ws/audio/{session_id}` — live PCM audio transcription
+- `POST /api/sessions/{session_id}/fact-check`
+- `GET /api/sessions/{session_id}/fact-checks`
 
 ## MongoDB collections
 
 - `sessions`: one document per lecture/session.
-- `transcript_chunks`: one document per caption event, uniquely indexed by `sessionId + chunkId`.
-- `notes`: one generated notes document per session, updated on regeneration.
+- `transcript_chunks`: caption/audio transcript segments, uniquely indexed by `sessionId + chunkId`.
+- `notes`: generated notes, updated on regeneration.
+- `fact_checks`: extracted claims, verdicts, confidence, explanations and source evidence.
 
-## Session retrieval API
+## Current limitations
 
-- `GET /api/sessions?limit=20` lists the latest sessions (maximum 100).
-- `GET /api/sessions/{session_id}/transcript?limit=2000` retrieves saved transcript chunks (maximum 5,000).
-
-Transcript events are stored separately instead of growing an unbounded array in the session document.
-
-## Current MVP limitations
-
-- YouTube caption selectors can change; the adapter needs testing against real videos and YouTube's live navigation.
-- Captions must be enabled manually. This phase does not perform microphone/audio transcription.
-- The side panel does not yet include a session-history browser; the backend now exposes session and transcript retrieval endpoints for the next UI iteration.
-- Authentication, multi-user authorization, web fact-checking, Meet/Zoom adapters, audio capture, exports and production deployment are later phases.
-- The API is intended for local development and is not production-hardened yet.
+- Audio transcription and web fact-checking require their respective provider API keys.
+- Audio capture is tab audio, not microphone capture; Meet/Zoom support depends on capturing their browser tab.
+- Deepgram and Tavily calls have provider usage costs/limits.
+- Claim extraction is capped at five claims per request to control latency and API usage.
+- YouTube caption selectors can change and need continued testing.
+- Authentication, per-user authorization, export formats and production deployment remain future hardening work.
