@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 import asyncio
 from datetime import datetime, timezone
 import json
@@ -16,6 +17,8 @@ from .schemas import SessionCreate, TranscriptBatch, StudyNotes
 from .ai import generate_study_notes, prepare_transcript, stream_study_notes
 from .config import settings
 from .fact_check import fact_check_session
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -242,9 +245,14 @@ async def create_fact_checks(session_id: str):
             {**item, "checkedAt": item["checkedAt"].isoformat()} for item in checks
         ]}
     except Exception as exc:
+        logger.exception("Fact-check failed for session %s", session_id)
+        provider_status = getattr(getattr(exc, "response", None), "status_code", None)
+        detail = "Fact-checking failed. Check the backend terminal for the provider error."
+        if provider_status:
+            detail += f" Provider returned HTTP {provider_status}."
         raise HTTPException(
             status_code=502,
-            detail="Fact-checking failed. Check backend logs and provider configuration.",
+            detail=detail,
         ) from exc
 
 
