@@ -389,8 +389,8 @@ export default function App() {
           </div>
           <div className="capture-actions">
             <button className={recording ? "action-button stop-action" : "action-button primary-action"} onClick={recording ? stopAudioCapture : startAudioCapture} disabled={busy}>
-              {recording ? <Square size={14} /> : <Mic size={15} />}
-              {recording ? "Stop recording" : "Record tab audio"}
+              {recording ? <Square size={14} /> : <AudioLines size={15} />}
+              {recording ? "Stop capture" : "Capture tab audio"}
             </button>
             <button className="action-button quiet-action" onClick={saveTranscript} disabled={busy || !sessionId || !transcript.length}>
               Save
