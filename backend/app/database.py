@@ -15,6 +15,7 @@ async def connect_database():
     )
     await database.transcript_chunks.create_index([("sessionId", 1), ("timestamp", 1)])
     await database.notes.create_index([("sessionId", 1), ("updatedAt", -1)])
+    await database.fact_checks.create_index([("sessionId", 1), ("checkedAt", -1)])
     return database
 
 
