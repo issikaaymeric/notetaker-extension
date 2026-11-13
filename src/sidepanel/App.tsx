@@ -84,12 +84,23 @@ export default function App() {
 
   function enqueueSave(id: string, entry: TranscriptEntry): Promise<void> {
     const task = saveQueueRef.current.then(async () => {
-      const response = await fetch(`${apiRef.current}/api/sessions/${id}/transcript`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entries: [entry] })
-      });
-      if (!response.ok) throw new Error(`Transcript save failed: ${response.status} ${await response.text()}`);
+      let lastError: Error | null = null;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          const response = await fetch(`${apiRef.current}/api/sessions/${id}/transcript`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entries: [entry] })
+          });
+          if (!response.ok) throw new Error(`Transcript save failed: ${response.status} ${await response.text()}`);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error instanceof Error ? error : new Error("Transcript save failed.");
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+        }
+      }
+      if (lastError) throw lastError;
     });
     saveQueueRef.current = task.catch(() => undefined);
     return task;
