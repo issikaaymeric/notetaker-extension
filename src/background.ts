@@ -7,6 +7,14 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Relay content-script events to extension pages such as the side panel.
+  // The marker prevents the service worker from relaying its own message again.
+  if (message?.type === "YOUTUBE_TRANSCRIPT_DELTA" && sender.tab && !message.__relayed) {
+    chrome.runtime.sendMessage({ ...message, __relayed: true }).catch(() => undefined);
+    sendResponse({ received: true });
+    return false;
+  }
+
   if (message?.type === "OPEN_SIDE_PANEL" && sender.tab?.id !== undefined) {
     chrome.sidePanel.open({ tabId: sender.tab.id })
       .then(() => sendResponse({ opened: true }))
