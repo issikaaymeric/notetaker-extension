@@ -25,7 +25,7 @@ async function startCapture(streamId: string, apiBaseUrl: string, sessionId: str
         chromeMediaSource: "tab",
         chromeMediaSourceId: streamId
       } as MediaTrackConstraints
-    } as MediaTrackConstraints,
+    } as unknown as MediaTrackConstraints,
     video: false
   });
   audioContext = new AudioContext({ sampleRate: 16000 });
@@ -50,7 +50,7 @@ async function startCapture(streamId: string, apiBaseUrl: string, sessionId: str
   socket.onmessage = (event) => {
     try {
       const payload = JSON.parse(String(event.data));
-      void chrome.runtime.sendMessage({ type: "AUDIO_TRANSCRIPT", payload }).catch(() => undefined);
+      if (payload.type === "transcript") {\n        void chrome.runtime.sendMessage({ type: "AUDIO_TRANSCRIPT", payload }).catch(() => undefined);\n      } else {\n        void chrome.runtime.sendMessage({ type: "AUDIO_CAPTURE_STATUS", message: payload.message || payload.type }).catch(() => undefined);\n      }
     } catch {
       sendStatus("Received an unreadable transcription event.");
     }
