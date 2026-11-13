@@ -50,7 +50,11 @@ async function startCapture(streamId: string, apiBaseUrl: string, sessionId: str
   socket.onmessage = (event) => {
     try {
       const payload = JSON.parse(String(event.data));
-      if (payload.type === "transcript") {\n        void chrome.runtime.sendMessage({ type: "AUDIO_TRANSCRIPT", payload }).catch(() => undefined);\n      } else {\n        void chrome.runtime.sendMessage({ type: "AUDIO_CAPTURE_STATUS", message: payload.message || payload.type }).catch(() => undefined);\n      }
+      if (payload.type === "transcript") {
+        void chrome.runtime.sendMessage({ type: "AUDIO_TRANSCRIPT", payload }).catch(() => undefined);
+      } else {
+        void chrome.runtime.sendMessage({ type: "AUDIO_CAPTURE_STATUS", message: payload.message || payload.type }).catch(() => undefined);
+      }
     } catch {
       sendStatus("Received an unreadable transcription event.");
     }
