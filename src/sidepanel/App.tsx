@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, BrainCircuit, Captions, FileText, LoaderCircle, Play, RefreshCw } from "lucide-react";
-import type { Session, StudyNotes, TranscriptEntry } from "../shared/types";
+import type { StudyNotes, TranscriptEntry } from "../shared/types";
 
 const DEFAULT_API = "http://localhost:8000";
 
@@ -43,7 +43,7 @@ export default function App() {
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
       setSessionId(data.id);
-      setStatus("Session created. Captions will be saved as they arrive.");
+      setStatus("Session created. Capture more captions, then save the transcript.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not create session. Is the API running?");
     } finally {
@@ -51,16 +51,23 @@ export default function App() {
     }
   }
 
-  async function saveTranscript() {
+  async function persistTranscript() {
     if (!sessionId || transcript.length === 0) return;
-    setBusy(true);
-    try {
+    for (let offset = 0; offset < transcript.length; offset += 200) {
+      const batch = transcript.slice(offset, offset + 200);
       const response = await fetch(`${apiBase}/api/sessions/${sessionId}/transcript`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entries: transcript })
+        body: JSON.stringify({ entries: batch })
       });
       if (!response.ok) throw new Error(await response.text());
+    }
+  }
+
+  async function saveTranscript() {
+    setBusy(true);
+    try {
+      await persistTranscript();
       setStatus("Transcript saved to MongoDB.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Transcript save failed.");
@@ -76,7 +83,7 @@ export default function App() {
     }
     setBusy(true);
     try {
-      await saveTranscript();
+      await persistTranscript();
       const response = await fetch(`${apiBase}/api/sessions/${sessionId}/generate-notes`, { method: "POST" });
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
