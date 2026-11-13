@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BrainCircuit, Captions, FileText, LoaderCircle, Play, RefreshCw, Mic, Square, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BookOpen, Captions, CheckCircle2, ChevronDown, FileText, LoaderCircle, Mic, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
@@ -29,6 +29,8 @@ export default function App() {
   const [generationPhase, setGenerationPhase] = useState("");
   const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
   const [recording, setRecording] = useState(false);
+  const [activeTab, setActiveTab] = useState<"notes" | "transcript" | "verify">("notes");
+  const [sourceTitle, setSourceTitle] = useState("Waiting for a source");
   const [audioStatus, setAudioStatus] = useState("");
   const [factChecks, setFactChecks] = useState<FactCheck[]>([]);
   const [checkingFacts, setCheckingFacts] = useState(false);
@@ -58,6 +60,7 @@ export default function App() {
 
       if (message.type === "AUDIO_TRANSCRIPT" && message.payload) {
         const audio = message.payload as { text: string; is_final: boolean; timestamp: number; id?: string };
+        setSourceTitle((current) => current === "Waiting for a source" ? "Tab audio" : current);
         if (audio.is_final && audio.id && !seenRef.current.has(audio.id)) {
           seenRef.current.add(audio.id);
           setTranscript((current) => [...current, {
@@ -75,6 +78,7 @@ export default function App() {
 
       if (message.type !== "YOUTUBE_TRANSCRIPT_DELTA" || !message.payload) return;
       const entry = message.payload as CaptionMessage;
+      if (entry.title) setSourceTitle(entry.title);
       if (seenRef.current.has(entry.id)) return;
       seenRef.current.add(entry.id);
       setTranscript((current) => [...current, entry]);
@@ -158,6 +162,8 @@ export default function App() {
       const session = await response.json() as { id: string };
       sessionRef.current = { sourceUrl: tab.url, id: session.id };
       setSessionId(session.id);
+      setSourceTitle(tab.title || "Tab audio");
+      setActiveTab("transcript");
       setTranscript([]);
       setNotes(null);
       setFactChecks([]);
@@ -273,67 +279,198 @@ export default function App() {
     }
   }
 
+  const tabs = [
+    { id: "notes" as const, label: "Notes", icon: FileText },
+    { id: "transcript" as const, label: "Transcript", icon: Captions },
+    { id: "verify" as const, label: "Verify", icon: ShieldCheck }
+  ];
+
   return (
     <main className="app-shell">
-      <header className="topbar">
-        <div className="brand-mark"><BrainCircuit size={20} /></div>
-        <div><p className="eyebrow">YOUR LEARNING COPILOT</p><h1>Study Notes AI</h1></div>
+      <header className="floating-header">
+        <div className="header-topline">
+          <div className="app-identity">
+            <div className="app-icon"><BookOpen size={17} strokeWidth={1.8} /></div>
+            <div className="source-identity">
+              <span className="eyebrow">STUDY NOTES</span>
+              <h1 title={sourceTitle}>{sourceTitle}</h1>
+            </div>
+          </div>
+          <div className="capture-state" aria-live="polite">
+            <span className={recording ? "recording-dot is-recording" : "recording-dot"} />
+            <span>{recording ? "Recording" : sessionId ? "Session active" : "Ready"}</span>
+          </div>
+        </div>
+        <nav className="segmented-tabs" aria-label="Study workspace">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={activeTab === id ? "segment is-active" : "segment"}
+              onClick={() => setActiveTab(id)}
+              aria-current={activeTab === id ? "page" : undefined}
+            >
+              <Icon size={14} strokeWidth={1.8} />
+              <span>{label}</span>
+              {id === "verify" && factChecks.length > 0 && <span className="tab-count">{factChecks.length}</span>}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <section className="source-card">
-        <div className="section-heading"><Captions size={17} /><h2>Live transcript</h2></div>
-        <p className="muted">{status}</p>
-        <div className="transcript-box">
-          {transcript.length ? transcript.slice(-40).map((entry) => (
-            <p key={entry.id}><span>{new Date(entry.timestamp).toLocaleTimeString()}</span>{entry.text}</p>
-          )) : <div className="empty-state"><Play size={20} /><p>Open a YouTube lecture and turn on captions, or record tab audio.</p></div>}
-        </div>
-        <div className="button-row">
-          <button className="button secondary" onClick={recording ? stopAudioCapture : startAudioCapture} disabled={busy}>
-            {recording ? <Square size={16} /> : <Mic size={16} />}
-            {recording ? "Stop audio" : "Record tab audio"}
-          </button>
-          <button className="button secondary" onClick={saveTranscript} disabled={busy || !sessionId || !transcript.length}>
-            Save pending captions
-          </button>
-          <button className="button primary" onClick={generateNotes} disabled={busy || recording || !sessionId || !transcriptText}>
-            {busy ? <LoaderCircle className="spin" size={17} /> : <BrainCircuit size={17} />}
-            {busy ? "Generating notes…" : "Generate study notes"}
-          </button>
-        </div>
-        {audioStatus && <p className="microcopy">{audioStatus}</p>}
-        <p className="microcopy">Tab audio is captured only after you explicitly start recording. Use headphones to reduce room-audio bleed.</p>
-        <p className="microcopy">{sessionId ? "Session: " + sessionId.slice(0, 8) + "…" : "A session is created automatically when the first caption arrives."}</p>
-        {busy && <div className="generation-panel">
-          <div className="generation-heading"><LoaderCircle className="spin" size={15} /><strong>{generationPhase === "generating" ? "Writing your notes" : generationPhase === "saving" ? "Saving notes" : "Preparing transcript"}</strong></div>
-          <p className="generation-hint">You can watch the model's response arrive below.</p>
-          {generationText && <pre className="generation-preview">{generationText}</pre>}
-        </div>}
-        {generationSeconds !== null && <p className="microcopy">Last generation: {generationSeconds.toFixed(1)} seconds</p>}
-      </section>
+      <div className="workspace-status" role="status">
+        <span className="status-mark" />
+        <span>{status}</span>
+      </div>
 
-      {notes && <section className="notes-card">
-        <div className="section-heading"><FileText size={17} /><h2>{notes.title}</h2></div>
-        <h3>Summary</h3><p>{notes.summary}</p>
-        <h3>Key points</h3><ul>{notes.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>
-        <h3>Concepts</h3>{notes.concepts.map((concept) => <div className="concept" key={concept.term}><strong>{concept.term}</strong><p>{concept.explanation}</p></div>)}
-        <h3>Practice questions</h3>{notes.questions.map((item, index) => <div className="question" key={index}><strong>{item.question}</strong><p>{item.answer}</p></div>)}
-      </section>}
+      {activeTab === "notes" && (
+        <section className="workspace-view notes-view">
+          {notes ? (
+            <article className="paper">
+              <div className="paper-meta">LECTURE NOTES</div>
+              <h2 className="notes-title">{notes.title}</h2>
+              <section className="note-section">
+                <h3>Summary</h3>
+                <p className="reading-copy">{notes.summary}</p>
+              </section>
+              <section className="note-section">
+                <h3>Key points</h3>
+                <ul className="reading-list">{notes.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>
+              </section>
+              <section className="note-section">
+                <h3>Concepts</h3>
+                {notes.concepts.map((concept) => (
+                  <div className="definition" key={concept.term}>
+                    <h4>{concept.term}</h4>
+                    <p>{concept.explanation}</p>
+                  </div>
+                ))}
+              </section>
+              <section className="note-section">
+                <h3>Practice questions</h3>
+                {notes.questions.map((item, index) => (
+                  <details className="practice-item" key={index}>
+                    <summary>{item.question}<ChevronDown size={15} /></summary>
+                    <p>{item.answer}</p>
+                  </details>
+                ))}
+              </section>
+              {generationSeconds !== null && <p className="note-footnote">Created in {generationSeconds.toFixed(1)} seconds</p>}
+            </article>
+          ) : (
+            <div className="empty-paper">
+              <div className="empty-glyph"><FileText size={22} strokeWidth={1.5} /></div>
+              <h2>Your notes will appear here</h2>
+              <p>Capture a lecture, then turn its transcript into a clear set of study notes.</p>
+              <button className="action-button primary-action" onClick={() => setActiveTab("transcript")} disabled={!transcript.length && !sessionId}>
+                View transcript <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          )}
+          {busy && (
+            <div className="progress-sheet" aria-live="polite">
+              <div className="progress-title"><LoaderCircle className="spin" size={15} /><strong>{generationPhase === "generating" ? "Writing notes" : generationPhase === "saving" ? "Saving notes" : "Preparing transcript"}</strong></div>
+              <p>{status}</p>
+              {generationText && <pre className="generation-preview">{generationText}</pre>}
+            </div>
+          )}
+          {transcript.length > 0 && !notes && !busy && (
+            <button className="action-button primary-action wide-action" onClick={generateNotes} disabled={!sessionId || recording}>
+              <FileText size={15} /> Create notes
+            </button>
+          )}
+        </section>
+      )}
 
-      {sessionId && transcript.length > 0 && <section className="notes-card">
-        <div className="section-heading"><ShieldCheck size={17} /><h2>Lecture fact-check</h2></div>
-        <p className="muted">Extract verifiable claims and compare them with external sources. AI assessments are research aids, not definitive proof.</p>
-        <button className="button secondary" onClick={factCheckLecture} disabled={checkingFacts || recording || busy}>
-          {checkingFacts ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
-          {checkingFacts ? "Checking claims…" : "Verify lecture claims"}
-        </button>
-        {factChecks.map((check) => <div className="concept" key={check.id}>
-          <strong>{check.claim}</strong><p><b>{check.verdict}</b> · {check.confidence} confidence</p><p>{check.explanation}</p>
-          {check.sources.map((source, index) => <p key={index}><a href={source.url} target="_blank" rel="noreferrer">{source.title || source.url}</a><br/><span>{source.snippet}</span></p>)}
-        </div>)}
-      </section>}
+      {activeTab === "transcript" && (
+        <section className="workspace-view transcript-view">
+          <div className="view-heading">
+            <div><span className="eyebrow">LIVE CAPTURE</span><h2>Transcript</h2></div>
+            <span className="entry-count">{transcript.length} {transcript.length === 1 ? "line" : "lines"}</span>
+          </div>
+          <div className="capture-actions">
+            <button className={recording ? "action-button stop-action" : "action-button primary-action"} onClick={recording ? stopAudioCapture : startAudioCapture} disabled={busy}>
+              {recording ? <Square size={14} /> : <Mic size={15} />}
+              {recording ? "Stop recording" : "Record tab audio"}
+            </button>
+            <button className="action-button quiet-action" onClick={saveTranscript} disabled={busy || !sessionId || !transcript.length}>
+              Save
+            </button>
+            <button className="action-button quiet-action" onClick={generateNotes} disabled={busy || recording || !sessionId || !transcriptText}>
+              {busy ? <LoaderCircle className="spin" size={14} /> : <FileText size={14} />}
+              Notes
+            </button>
+          </div>
+          {audioStatus && <p className="inline-status">{audioStatus}</p>}
+          <p className="privacy-note">Tab audio starts only when you choose Record. Headphones help reduce room-audio bleed.</p>
+          <div className="transcript-paper" aria-live="polite">
+            {transcript.length ? transcript.slice(-80).map((entry) => (
+              <p className="transcript-line" key={entry.id}>
+                <time>{new Date(entry.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
+                <span>{entry.text}</span>
+              </p>
+            )) : (
+              <div className="empty-transcript">
+                <Captions size={21} strokeWidth={1.5} />
+                <p>Waiting for captions</p>
+                <span>Open a lecture and enable captions, or start tab audio recording.</span>
+              </div>
+            )}
+          </div>
+          <p className="session-reference">{sessionId ? "Session " + sessionId.slice(0, 8) : "A session is created when the first caption arrives."}</p>
+        </section>
+      )}
 
-      <footer><RefreshCw size={13} /> {apiBase} · MongoDB Atlas · DeepSeek</footer>
+      {activeTab === "verify" && (
+        <section className="workspace-view verify-view">
+          <div className="view-heading">
+            <div><span className="eyebrow">SOURCE REVIEW</span><h2>Fact Check</h2></div>
+            {factChecks.length > 0 && <span className="entry-count">{factChecks.length} claims</span>}
+          </div>
+          <p className="view-intro">Review claims from this lecture alongside supporting sources. Treat assessments as a starting point for research.</p>
+          <button className="action-button quiet-action verify-action" onClick={factCheckLecture} disabled={!sessionId || checkingFacts || recording || busy || !transcript.length}>
+            {checkingFacts ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />}
+            {checkingFacts ? "Checking claims…" : "Check lecture claims"}
+          </button>
+          {factChecks.length ? (
+            <div className="fact-list">
+              {factChecks.map((check) => (
+                <details className="fact-callout" key={check.id}>
+                  <summary>
+                    <span className="fact-symbol"><AlertTriangle size={15} strokeWidth={1.8} /></span>
+                    <span className="fact-summary">
+                      <strong>{check.claim}</strong>
+                      <small>{check.verdict} <span>·</span> {check.confidence} confidence</small>
+                    </span>
+                    <ChevronDown className="fact-chevron" size={15} />
+                  </summary>
+                  <div className="fact-detail">
+                    <p>{check.explanation}</p>
+                    {check.sources.map((source, index) => (
+                      <a className="source-link" key={index} href={source.url} target="_blank" rel="noreferrer">
+                        <span>{source.title || source.url}</span>
+                        {source.snippet && <small>{source.snippet}</small>}
+                      </a>
+                    ))}
+                  </div>
+                </details>
+              ))}
+            </div>
+          ) : (
+            <div className="empty-verify">
+              <CheckCircle2 size={21} strokeWidth={1.5} />
+              <p>No claims reviewed yet</p>
+              <span>Capture some lecture content, then check its verifiable claims.</span>
+            </div>
+          )}
+        </section>
+      )}
+
+      <footer className="app-footer">
+        <span>{sessionId ? "Saved to your study library" : "Your study workspace"}</span>
+        <span className="footer-separator">·</span>
+        <span>Private by design</span>
+      </footer>
     </main>
   );
 }
