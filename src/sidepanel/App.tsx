@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, BookOpen, Captions, CheckCircle2, ChevronDown, FileText, LoaderCircle, Mic, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
+import { AlertTriangle, AudioLines, BookOpen, Captions, CheckCircle2, ChevronDown, FileText, LoaderCircle, ShieldCheck, Square } from "lucide-react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
@@ -19,11 +19,10 @@ type GenerationEvent =
   | { type: "error"; message: string };
 
 export default function App() {
-  const [apiBase, setApiBase] = useState(DEFAULT_API);
   const [sessionId, setSessionId] = useState("");
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [notes, setNotes] = useState<StudyNotes | null>(null);
-  const [status, setStatus] = useState("Open a YouTube lecture and enable captions.");
+  const [status, setStatus] = useState("Open a lecture tab, then enable captions or capture tab audio.");
   const [busy, setBusy] = useState(false);
   const [generationText, setGenerationText] = useState("");
   const [generationPhase, setGenerationPhase] = useState("");
@@ -46,7 +45,6 @@ export default function App() {
     chrome.storage.local.get(["apiBaseUrl"]).then((data) => {
       if (typeof data.apiBaseUrl === "string") {
         apiRef.current = data.apiBaseUrl;
-        setApiBase(data.apiBaseUrl);
       }
     });
 
@@ -153,6 +151,7 @@ export default function App() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.id === undefined || !tab.url) throw new Error("Open the lecture tab before starting audio capture.");
+      if (!/^https?:\\/\\//i.test(tab.url)) throw new Error("Chrome can capture audio only from a regular website tab. Open the lecture in its browser tab first.");
       const response = await fetch(apiRef.current + "/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -177,7 +176,7 @@ export default function App() {
       }) as { started: boolean; error?: string };
       if (!result?.started) throw new Error(result?.error || "Could not start tab audio capture.");
       setRecording(true);
-      setStatus("Audio capture started · live transcription initializing.");
+      setStatus("Capturing this tab’s audio · live transcription initializing.");
     } catch (error) {
       setAudioStatus(error instanceof Error ? error.message : "Audio capture failed.");
       setRecording(false);
@@ -298,7 +297,7 @@ export default function App() {
           </div>
           <div className="capture-state" aria-live="polite">
             <span className={recording ? "recording-dot is-recording" : "recording-dot"} />
-            <span>{recording ? "Recording" : sessionId ? "Session active" : "Ready"}</span>
+            <span>{recording ? "Capturing tab audio" : sessionId ? "Session active" : "Ready"}</span>
           </div>
         </div>
         <nav className="segmented-tabs" aria-label="Study workspace">
@@ -402,7 +401,7 @@ export default function App() {
             </button>
           </div>
           {audioStatus && <p className="inline-status">{audioStatus}</p>}
-          <p className="privacy-note">Tab audio starts only when you choose Record. Headphones help reduce room-audio bleed.</p>
+          <p className="privacy-note"><strong>Tab audio only.</strong> Captures sound playing in this Chrome tab, not your microphone. For Google Meet or Zoom, keep the meeting open in this tab before starting. The desktop Zoom app is not captured.</p>
           <div className="transcript-paper" aria-live="polite">
             {transcript.length ? transcript.slice(-80).map((entry) => (
               <p className="transcript-line" key={entry.id}>
