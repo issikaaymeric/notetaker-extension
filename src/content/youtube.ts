@@ -26,8 +26,9 @@
     const videoTime = readVideoTime();
     for (const rawText of segments) {
       const text = rawText.replace(/\s+/g, " ").trim();
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
+      const dedupeKey = `${Math.floor(videoTime ?? Date.now() / 1000)}:${text}`;
+      if (!text || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
       if (seen.size > 1000) {
         const oldest = seen.values().next().value;
         if (oldest) seen.delete(oldest);
