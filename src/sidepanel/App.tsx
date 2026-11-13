@@ -8,8 +8,6 @@ type CaptionMessage = TranscriptEntry & { sourceUrl?: string; title?: string };
 export default function App() {
   const [apiBase, setApiBase] = useState(DEFAULT_API);
   const [sessionId, setSessionId] = useState("");
-  const [title, setTitle] = useState("YouTube study session");
-  const [sourceUrl, setSourceUrl] = useState("");
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [notes, setNotes] = useState<StudyNotes | null>(null);
   const [status, setStatus] = useState("Open a YouTube lecture and enable captions.");
@@ -37,8 +35,6 @@ export default function App() {
       seenRef.current.add(entry.id);
 
       setTranscript((current) => [...current, entry]);
-      if (entry.sourceUrl) setSourceUrl(entry.sourceUrl);
-      if (entry.title) setTitle(entry.title);
       setStatus("Caption detected · saving to MongoDB…");
       setNotes(null);
 
