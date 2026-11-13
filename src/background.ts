@@ -10,7 +10,7 @@ async function ensureOffscreenDocument() {
   if (await chrome.offscreen.hasDocument()) return;
   await chrome.offscreen.createDocument({
     url: "offscreen.html",
-    reasons: ["USER_MEDIA"],
+    reasons: ["USER_MEDIA" as unknown as chrome.offscreen.Reason],
     justification: "Capture audio from the active tab after the user explicitly starts recording, then stream it for transcription."
   });
 }
@@ -24,7 +24,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === "START_AUDIO_CAPTURE") {
     (async () => {
-      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId });
+      const streamId = await new Promise<string>((resolve, reject) => {\n        chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId }, (id) => {\n          const error = chrome.runtime.lastError;\n          if (error || !id) reject(new Error(error?.message || "Chrome did not provide an audio stream ID."));\n          else resolve(id);\n        });\n      });
       await ensureOffscreenDocument();
       await chrome.runtime.sendMessage({
         type: "OFFSCREEN_START_AUDIO",
