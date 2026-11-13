@@ -24,7 +24,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === "START_AUDIO_CAPTURE") {
     (async () => {
-      const streamId = await new Promise<string>((resolve, reject) => {\n        chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId }, (id) => {\n          const error = chrome.runtime.lastError;\n          if (error || !id) reject(new Error(error?.message || "Chrome did not provide an audio stream ID."));\n          else resolve(id);\n        });\n      });
+      const streamId = await new Promise<string>((resolve, reject) => {
+        chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId }, (id) => {
+          const error = chrome.runtime.lastError;
+          if (error || !id) reject(new Error(error?.message || "Chrome did not provide an audio stream ID."));
+          else resolve(id);
+        });
+      });
       await ensureOffscreenDocument();
       await chrome.runtime.sendMessage({
         type: "OFFSCREEN_START_AUDIO",
