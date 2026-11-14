@@ -21,13 +21,18 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   }
 });
 
+let offscreenCreation: Promise<void> | null = null;
+
 async function ensureOffscreenDocument() {
   if (await chrome.offscreen.hasDocument()) return;
-  await chrome.offscreen.createDocument({
-    url: "offscreen.html",
-    reasons: ["USER_MEDIA" as unknown as chrome.offscreen.Reason],
-    justification: "Capture audio from the active tab after the user explicitly starts recording, then stream it for transcription."
-  });
+  if (!offscreenCreation) {
+    offscreenCreation = chrome.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: ["USER_MEDIA" as unknown as chrome.offscreen.Reason],
+      justification: "Capture audio from the active tab after the user explicitly starts recording, then stream it for transcription."
+    }).finally(() => { offscreenCreation = null; });
+  }
+  await offscreenCreation;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
