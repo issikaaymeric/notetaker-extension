@@ -16,7 +16,7 @@ export type FactCheck = {
   confidence: "low" | "medium" | "high" | string;
   sources: Array<{ title: string; url: string; snippet: string }>;
 };
-export type Capabilities = { deepgram: boolean; tavily: boolean };
+export type Capabilities = { deepgram_enabled: boolean; tavily_enabled: boolean; deepseek_enabled: boolean; };
 
 const tabItems: Array<{ id: WorkspaceTab; label: string; icon: typeof Captions }> = [
   { id: "transcript", label: "Transcript", icon: Captions },
@@ -67,8 +67,8 @@ export function TopBar(props: {
         {recording ? "Stop capture" : "Start capture"}
       </button>
     </div>
-    <nav aria-label="Workspace views" className="mt-2 grid grid-cols-3 gap-1 rounded-md bg-zinc-100 p-1 dark:bg-zinc-900">
-      {tabItems.map(({ id, label, icon: Icon }) => <button key={id} type="button" onClick={() => props.onTabChange(id)} aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "flex h-8 items-center justify-center gap-1.5 rounded bg-white text-[10px] font-semibold text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100" : "flex h-8 items-center justify-center gap-1.5 rounded text-[10px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"}>
+    <nav aria-label="Workspace views" role="tablist" className="mt-2 grid grid-cols-3 gap-1 rounded-md bg-zinc-100 p-1 dark:bg-zinc-900">
+      {tabItems.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab" aria-selected={activeTab === id} tabIndex={activeTab === id ? 0 : -1} onKeyDown={(event) => { if (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === "Home" || event.key === "End") { event.preventDefault(); const index = tabItems.findIndex((tab) => tab.id === id); const next = event.key === "Home" ? 0 : event.key === "End" ? tabItems.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabItems.length) % tabItems.length; props.onTabChange(tabItems[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement | undefined)?.focus(); } }} onClick={() => props.onTabChange(id)} aria-current={activeTab === id ? "page" : undefined} className={activeTab === id ? "flex h-8 items-center justify-center gap-1.5 rounded bg-white text-[10px] font-semibold text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100" : "flex h-8 items-center justify-center gap-1.5 rounded text-[10px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"}>
         <Icon size={13}/>{label}{id === "fact-checks" && factCount > 0 && <span className="rounded bg-zinc-200 px-1 text-[9px] dark:bg-zinc-700">{factCount}</span>}
       </button>)}
     </nav>
@@ -161,8 +161,8 @@ export function FactChecksView({ checks, busy, onCheck, canCheck, capabilities }
 }) {
   return <section className="space-y-3 p-3">
     <div className="flex items-center justify-between"><div><h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Fact-checks</h2><p className="mt-0.5 text-[10px] text-zinc-500">Evidence and uncertainty for lecture claims</p></div><button onClick={onCheck} disabled={!canCheck || busy} className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 py-2 text-[10px] font-semibold text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">{busy ? <LoaderCircle size={12} className="animate-spin"/> : <ShieldCheck size={12}/>}Check claims</button></div>
-    {!capabilities.tavily && <FeatureNotice title="Source verification unavailable" detail="Add TAVILY_API_KEY to the backend environment to enable web evidence and source citations."/>}
-    {!capabilities.deepgram && <FeatureNotice title="Live audio unavailable" detail="Add DEEPGRAM_API_KEY to the backend environment to enable tab-audio transcription. YouTube captions remain available."/>}
+    {!capabilities.tavily_enabled && <FeatureNotice title="Source verification unavailable" detail="Add TAVILY_API_KEY to the backend environment to enable web evidence and source citations."/>}
+    {!capabilities.deepgram_enabled && <FeatureNotice title="Live audio unavailable" detail="Add DEEPGRAM_API_KEY to the backend environment to enable tab-audio transcription. YouTube captions remain available."/>}
     {checks.length === 0 ? <EmptyState icon={<CheckCircle2 size={20}/>} title="No claims reviewed" description="Run a fact-check to inspect factual claims from this session."/> : checks.map((check) => {
       const verdict = check.sources?.length ? String(check.verdict || "unverified").toLowerCase() : "unverified";
       const verdictLabel = verdict.charAt(0).toUpperCase() + verdict.slice(1);
