@@ -276,7 +276,7 @@ export default function App() {
     <div className="min-h-0 flex-1 overflow-hidden">
       {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram}/>}
       {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording)}/></div>}
-      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy)} capabilities={capabilities}/></div>}
+      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily)} capabilities={capabilities}/></div>}
     </div>
     <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span></footer>
   </main>;
