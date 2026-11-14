@@ -359,10 +359,7 @@ async def create_fact_checks(session_id: str):
 async def transcribe_audio(websocket: WebSocket, session_id: str):
     await websocket.accept()
     if not settings.deepgram_api_key:
-        await websocket.send_json({
-            "type": "error",
-            "message": "DEEPGRAM_API_KEY is not configured in backend/.env.",
-        })
+        await websocket.send_json({"type": "error", "message": "DEEPGRAM_API_KEY is not configured."})
         await websocket.close(code=1011)
         return
     if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
@@ -375,33 +372,79 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
         "model=nova-3&encoding=linear16&sample_rate=16000&channels=1"
         "&interim_results=true&smart_format=true&punctuate=true&endpointing=300"
     )
+    write_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=500)
+    stop_event = asyncio.Event()
+    writer_task: asyncio.Task | None = None
+
+    async def persist_batch():
+        batch: list[dict] = []
+        last_flush = time.monotonic()
+        while not stop_event.is_set() or not write_queue.empty() or batch:
+            wait_for = max(0.05, settings.transcript_write_flush_seconds - (time.monotonic() - last_flush))
+            try:
+                item = await asyncio.wait_for(write_queue.get(), timeout=wait_for)
+                batch.append(item)
+            except asyncio.TimeoutError:
+                pass
+            should_flush = batch and (
+                len(batch) >= settings.transcript_write_batch_size
+                or time.monotonic() - last_flush >= settings.transcript_write_flush_seconds
+                or (stop_event.is_set() and write_queue.empty())
+            )
+            if should_flush:
+                now = datetime.now(timezone.utc)
+                operations = [
+                    UpdateOne(
+                        {"sessionId": session_id, "chunkId": item["chunkId"]},
+                        {"$setOnInsert": {**item, "createdAt": now}},
+                        upsert=True,
+                    )
+                    for item in batch
+                ]
+                await app.state.db.transcript_chunks.bulk_write(operations, ordered=False)
+                await app.state.db.sessions.update_one(
+                    {"_id": session_id}, {"$set": {"updatedAt": now}}
+                )
+                batch.clear()
+                last_flush = time.monotonic()
+
     try:
         async with websockets.connect(
             deepgram_url,
             additional_headers={"Authorization": f"Token {settings.deepgram_api_key}"},
             open_timeout=15,
             close_timeout=5,
-            max_size=None,
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=2**20,
         ) as provider:
             await websocket.send_json({"type": "status", "message": "Connected to live transcription."})
+            writer_task = asyncio.create_task(persist_batch())
 
-            async def forward_audio():
+            async def receive_audio():
                 while True:
                     packet = await websocket.receive()
                     if packet.get("type") == "websocket.disconnect":
-                        break
+                        return
                     audio = packet.get("bytes")
                     if audio:
                         await provider.send(audio)
-                    elif packet.get("text") == "STOP":
+                        continue
+                    text = packet.get("text")
+                    if text == "PING":
+                        await websocket.send_text("PONG")
+                    elif text == "STOP":
                         await provider.send(json.dumps({"type": "Finalize"}))
-                        break
+                        await provider.send(json.dumps({"type": "CloseStream"}))
+                        return
 
-            async def forward_transcripts():
+            async def receive_transcripts():
                 async for raw in provider:
                     try:
                         event = json.loads(raw)
                     except (TypeError, json.JSONDecodeError):
+                        continue
+                    if event.get("type") == "Metadata":
                         continue
                     channel = event.get("channel") or {}
                     alternatives = channel.get("alternatives") or []
@@ -417,44 +460,51 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
                         "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
                     }
                     if is_final:
-                        now = datetime.now(timezone.utc)
                         chunk_id = str(uuid4())
-                        await app.state.db.transcript_chunks.insert_one({
+                        await write_queue.put({
                             "sessionId": session_id,
                             "chunkId": chunk_id,
                             "text": transcript_text,
-                            "timestamp": now,
-                            "createdAt": now,
+                            "timestamp": datetime.now(timezone.utc),
                             "source": "tab_audio",
                         })
-                        await app.state.db.sessions.update_one(
-                            {"_id": session_id}, {"$set": {"updatedAt": now}}
-                        )
                         payload["id"] = chunk_id
                     await websocket.send_json(payload)
 
-            audio_task = asyncio.create_task(forward_audio())
-            transcript_task = asyncio.create_task(forward_transcripts())
-            done, pending = await asyncio.wait(
-                {audio_task, transcript_task}, return_when=asyncio.FIRST_COMPLETED
-            )
+            async def provider_keepalive():
+                while True:
+                    await asyncio.sleep(8)
+                    await provider.send(json.dumps({"type": "KeepAlive"}))
+
+            audio_task = asyncio.create_task(receive_audio())
+            transcript_task = asyncio.create_task(receive_transcripts())
+            keepalive_task = asyncio.create_task(provider_keepalive())
+            active_tasks = {audio_task, transcript_task, keepalive_task}
+            done, pending = await asyncio.wait(active_tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
             for task in done:
-                exception = task.exception()
-                if exception:
-                    raise exception
+                if not task.cancelled() and task.exception():
+                    raise task.exception()
     except WebSocketDisconnect:
-        return
+        logger.info("Audio client disconnected for session %s", session_id)
+    except asyncio.CancelledError:
+        raise
     except Exception:
+        logger.exception("Deepgram WebSocket failed for session %s", session_id)
         try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Live transcription connection failed. Check Deepgram credentials and backend logs.",
-            })
-        except Exception:
-            pass
-        try:
+            await websocket.send_json({"type": "error", "message": "Live transcription connection failed. Check backend logs."})
             await websocket.close(code=1011)
         except Exception:
             pass
+    finally:
+        stop_event.set()
+        if writer_task:
+            try:
+                await asyncio.wait_for(writer_task, timeout=10)
+            except asyncio.TimeoutError:
+                writer_task.cancel()
+                await asyncio.gather(writer_task, return_exceptions=True)
+            except Exception:
+                logger.exception("Could not flush transcript batch for session %s", session_id)
