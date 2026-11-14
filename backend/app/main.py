@@ -542,6 +542,8 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
             for task in done:
                 if not task.cancelled() and task.exception():
                     raise task.exception()
+            if graceful_stop.is_set():
+                await websocket.send_json({"type": "status", "message": "Audio capture finalized."})
     except WebSocketDisconnect:
         logger.info("Audio client disconnected for session %s", session_id)
     except asyncio.CancelledError:
