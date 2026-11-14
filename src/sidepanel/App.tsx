@@ -274,7 +274,7 @@ export default function App() {
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
     </div>
     <div className="min-h-0 flex-1 overflow-hidden">
-      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram}/>}
+      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram}/>}
       {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording)}/></div>}
       {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy)} capabilities={capabilities}/></div>}
     </div>
