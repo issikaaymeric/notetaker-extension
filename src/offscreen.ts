@@ -11,6 +11,7 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectAttempt = 0;
 let packetCount = 0;
 let statusText = "Idle";
+let finalizeResolver: (() => void) | null = null;
 const pendingAudio: ArrayBuffer[] = [];
 const MAX_BUFFERED_PACKETS = 20; // approximately five seconds at 4096 samples / 16 kHz
 
@@ -95,6 +96,7 @@ function connectSocket() {
         sendStatus(message);
       } else {
         sendStatus(payload.message || payload.type || "Audio stream active");
+        if (/audio capture finalized/i.test(payload.message || "")) finalizeResolver?.();
       }
     } catch {
       sendStatus("Received an unreadable transcription event.");
@@ -166,8 +168,15 @@ async function stopCapture(notify = true) {
     const current = socket;
     socket = null;
     if (current.readyState === WebSocket.OPEN) {
-      try { current.send("STOP"); } catch { /* Provider may already be closed. */ }
-      await new Promise((resolve) => setTimeout(resolve, 1800));
+      try {
+        const finalized = new Promise<void>((resolve) => {
+          finalizeResolver = resolve;
+          setTimeout(resolve, 5000);
+        });
+        current.send("STOP");
+        await finalized;
+      } catch { /* Provider may already be closed. */ }
+      finally { finalizeResolver = null; }
     }
     if (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING) current.close(1000, "Capture stopped");
   }
