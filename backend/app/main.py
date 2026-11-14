@@ -466,6 +466,8 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
             await websocket.send_json({"type": "status", "message": "Connected to live transcription."})
             writer_task = asyncio.create_task(persist_batch())
 
+            graceful_stop = asyncio.Event()
+
             async def receive_audio():
                 while True:
                     packet = await websocket.receive()
@@ -480,7 +482,9 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
                         await websocket.send_text("PONG")
                     elif text == "STOP":
                         await provider.send(json.dumps({"type": "Finalize"}))
+                        await asyncio.sleep(0.5)
                         await provider.send(json.dumps({"type": "CloseStream"}))
+                        graceful_stop.set()
                         return
 
             async def receive_transcripts():
@@ -526,6 +530,12 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
             keepalive_task = asyncio.create_task(provider_keepalive())
             active_tasks = {audio_task, transcript_task, keepalive_task}
             done, pending = await asyncio.wait(active_tasks, return_when=asyncio.FIRST_COMPLETED)
+            if graceful_stop.is_set() and transcript_task in pending:
+                try:
+                    await asyncio.wait_for(transcript_task, timeout=4.0)
+                    pending.discard(transcript_task)
+                except asyncio.TimeoutError:
+                    pass
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
