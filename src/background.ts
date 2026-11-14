@@ -1,6 +1,12 @@
 const PRODUCTION_API = "https://notetaker-extension.onrender.com";
 const LOCAL_API = "http://localhost:8000";
 
+chrome.runtime.onStartup.addListener(() => {
+  // The offscreen document can outlive this worker. Its in-memory capture state
+  // is authoritative after a service-worker restart.
+  void chrome.runtime.sendMessage({ type: "OFFSCREEN_GET_STATE" }).catch(() => undefined);
+});
+
 chrome.runtime.onInstalled.addListener(async (details) => {
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   const stored = await chrome.storage.local.get(["apiBaseUrl"]);
@@ -49,6 +55,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
     })().then(() => sendResponse({ started: true }))
       .catch((error) => sendResponse({ started: false, error: error instanceof Error ? error.message : String(error) }));
+    return true;
+  }
+
+  if (message?.type === "GET_AUDIO_CAPTURE_STATE") {
+    chrome.runtime.sendMessage({ type: "OFFSCREEN_GET_STATE" })
+      .then((state) => sendResponse(state || { active: false }))
+      .catch(() => sendResponse({ active: false }));
     return true;
   }
 
