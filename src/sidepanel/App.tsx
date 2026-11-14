@@ -27,6 +27,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("transcript");
   const [sourceTitle, setSourceTitle] = useState("Waiting for a source");
   const [sourceKind, setSourceKind] = useState<SourceKind>("unknown");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [audioStatus, setAudioStatus] = useState("");
   const [interimText, setInterimText] = useState("");
   const [packetCount, setPacketCount] = useState(0);
@@ -153,6 +154,7 @@ export default function App() {
       sessionRef.current = { sourceUrl: url, id: data.id };
       setSessionId(data.id);
       setSourceTitle(title);
+      setSourceUrl(url);
       setSourceKind(url.includes("youtube.com") || url.includes("youtu.be") ? "youtube" : "unknown");
       return data.id;
     })();
@@ -197,6 +199,7 @@ export default function App() {
       sessionRef.current = { sourceUrl: tab.url, id: session.id };
       setSessionId(session.id);
       setSourceTitle(tab.title || "Tab audio");
+      setSourceUrl(tab.url);
       setSourceKind("tab-audio");
       setActiveTab("transcript");
       setTranscript([]); setNotes(null); setFactChecks([]); setInterimText(""); setPacketCount(0); seenRef.current.clear();
