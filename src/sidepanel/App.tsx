@@ -175,7 +175,7 @@ export default function App() {
         setPacketCount(state.packetCount || 0);
         setAudioStatus(state.status || "Restored active tab-audio capture");
         if (state.sessionId) setSessionId(state.sessionId);
-      } else if (!disposed && state && !state.active) {
+      } else if (!disposed) {
         setRecording(false);
         void chrome.storage.local.set({ audioCaptureState: { active: false } });
       }
@@ -350,7 +350,7 @@ export default function App() {
       anchor.href = url;
       anchor.download = "notetaker-" + sessionId + (format === "markdown" ? ".md" : ".json");
       anchor.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
       setStatus("Session export downloaded");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Export failed.");
