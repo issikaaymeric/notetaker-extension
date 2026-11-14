@@ -6,6 +6,7 @@
   ];
   const seen = new Map<string, number>();
   let captionObserver: MutationObserver | undefined;
+  let observedRoot: Element | null = null;
   let playerObserver: MutationObserver | undefined;
   let lastCaption = "";
   let lastCaptionTime = 0;
@@ -102,8 +103,13 @@
   }
 
   function attachObserver(): void {
-    captionObserver?.disconnect();
     const root = document.querySelector("#movie_player") || document.body;
+    if (root === observedRoot && captionObserver) {
+      emitNewCaptionSegments();
+      return;
+    }
+    captionObserver?.disconnect();
+    observedRoot = root;
     captionObserver = new MutationObserver(() => {
       if (attachQueued) return;
       attachQueued = true;
