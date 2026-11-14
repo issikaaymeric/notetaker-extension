@@ -356,7 +356,7 @@ export default function App() {
   }
 
   return <main className="flex h-screen min-h-[420px] flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-    <TopBar
+    <CaptureHeader
       sessions={sessions} sessionId={sessionId} sourceTitle={sourceTitle} sourceKind={sourceKind}
       recording={recording} activeTab={activeTab} factCount={factChecks.length}
       onSessionChange={(id) => { void loadSession(id); }}
