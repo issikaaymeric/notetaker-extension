@@ -1,126 +1,159 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, AudioLines, BookOpen, Captions, CheckCircle2, ChevronDown, FileText, LoaderCircle, ShieldCheck, Square } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
+import {
+  AudioFlowIndicator, FactChecksView, NotesView, TopBar, TranscriptView
+} from "./components";
+import type { Capabilities, FactCheck, SessionOption, SourceKind, WorkspaceTab } from "./components";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
 type CaptionMessage = TranscriptEntry & { sourceUrl?: string; title?: string };
-type FactCheck = {
-  id: string;
-  claim: string;
-  verdict: string;
-  explanation: string;
-  confidence: string;
-  sources: Array<{ title: string; url: string; snippet: string }>;
-};
 type GenerationEvent =
-  | { type: "status"; phase: string; message: string; stats?: { original_characters: number; processed_characters: number; sections: number; truncated: boolean } }
+  | { type: "status"; phase: string; message: string }
   | { type: "delta"; text: string }
-  | { type: "complete"; notes: StudyNotes; metrics: { generation_seconds: number; processed_characters: number; sections: number; truncated: boolean } }
+  | { type: "complete"; notes: StudyNotes; metrics: { generation_seconds: number } }
   | { type: "error"; message: string };
+
+const EMPTY_CAPABILITIES: Capabilities = { deepgram: false, tavily: false };
 
 export default function App() {
   const [sessionId, setSessionId] = useState("");
+  const [sessions, setSessions] = useState<SessionOption[]>([]);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [notes, setNotes] = useState<StudyNotes | null>(null);
-  const [status, setStatus] = useState("Open a lecture tab, then enable captions or capture tab audio.");
+  const [status, setStatus] = useState("Ready");
   const [busy, setBusy] = useState(false);
   const [generationText, setGenerationText] = useState("");
-  const [generationPhase, setGenerationPhase] = useState("");
-  const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
   const [recording, setRecording] = useState(false);
-  const [activeTab, setActiveTab] = useState<"notes" | "transcript" | "verify">("notes");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("transcript");
   const [sourceTitle, setSourceTitle] = useState("Waiting for a source");
+  const [sourceKind, setSourceKind] = useState<SourceKind>("unknown");
   const [audioStatus, setAudioStatus] = useState("");
+  const [interimText, setInterimText] = useState("");
+  const [packetCount, setPacketCount] = useState(0);
   const [factChecks, setFactChecks] = useState<FactCheck[]>([]);
   const [checkingFacts, setCheckingFacts] = useState(false);
+  const [capabilities, setCapabilities] = useState<Capabilities>(EMPTY_CAPABILITIES);
   const apiRef = useRef(DEFAULT_API);
   const sessionRef = useRef<{ sourceUrl: string; id: string } | null>(null);
   const sessionPromiseRef = useRef<{ sourceUrl: string; promise: Promise<string> } | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const seenRef = useRef(new Set<string>());
 
-  const transcriptText = useMemo(() => transcript.map((entry) => entry.text).join("\n"), [transcript]);
+  const refreshSessions = useCallback(async () => {
+    try {
+      const response = await fetch(apiRef.current + "/api/sessions?limit=50");
+      if (!response.ok) return;
+      const data = await response.json() as { sessions?: SessionOption[] };
+      setSessions(data.sessions || []);
+    } catch { /* Keep the workspace usable when history is unavailable. */ }
+  }, []);
+
+  const loadSession = useCallback(async (id: string) => {
+    if (!id) return;
+    setBusy(true);
+    try {
+      const [transcriptResponse, checksResponse] = await Promise.all([
+        fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/transcript?limit=5000"),
+        fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/fact-checks").catch(() => null)
+      ]);
+      if (!transcriptResponse.ok) throw new Error("Could not load this session's transcript.");
+      const data = await transcriptResponse.json() as { entries?: TranscriptEntry[] };
+      const entries = data.entries || [];
+      setTranscript(entries);
+      seenRef.current = new Set(entries.map((entry) => entry.id));
+      const selected = sessions.find((item) => item.id === id);
+      if (selected) {
+        setSourceTitle(selected.title);
+        setSourceKind(selected.sourceUrl?.includes("youtube.com") || selected.sourceUrl?.includes("youtu.be") ? "youtube" : "tab-audio");
+        sessionRef.current = { id, sourceUrl: selected.sourceUrl };
+      }
+      if (checksResponse?.ok) {
+        const checks = await checksResponse.json() as { factChecks?: FactCheck[] };
+        setFactChecks(checks.factChecks || []);
+      } else setFactChecks([]);
+      setNotes(null);
+      setSessionId(id);
+      setActiveTab("transcript");
+      setStatus("Session loaded · " + entries.length.toLocaleString() + " transcript segments");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Session could not be loaded.");
+    } finally { setBusy(false); }
+  }, [sessions]);
 
   useEffect(() => {
+    let disposed = false;
     chrome.storage.local.get(["apiBaseUrl"]).then((data) => {
-      if (typeof data.apiBaseUrl === "string") {
-        apiRef.current = data.apiBaseUrl;
-      }
+      if (disposed) return;
+      if (typeof data.apiBaseUrl === "string") apiRef.current = data.apiBaseUrl;
+      void Promise.all([
+        refreshSessions(),
+        fetch(apiRef.current + "/api/capabilities")
+          .then((response) => response.ok ? response.json() : null)
+          .then((data) => { if (!disposed && data) setCapabilities({ deepgram: Boolean(data.deepgram), tavily: Boolean(data.tavily) }); })
+          .catch(() => undefined)
+      ]);
     });
-
-    const listener = (message: { type?: string; payload?: any; message?: string }) => {
+    const listener = (message: { type?: string; payload?: any; message?: string; packetCount?: number }) => {
       if (message.type === "AUDIO_CAPTURE_STATUS") {
         const nextStatus = message.message || "";
         setAudioStatus(nextStatus);
         if (/stopped|failed|not configured|closed|error/i.test(nextStatus)) setRecording(false);
+        if (/connected|active/i.test(nextStatus)) setRecording(true);
         return;
       }
-
+      if (message.type === "AUDIO_PACKET_STATUS") {
+        setPacketCount(Number(message.packetCount) || 0);
+        return;
+      }
       if (message.type === "AUDIO_TRANSCRIPT" && message.payload) {
         const audio = message.payload as { text: string; is_final: boolean; timestamp: number; id?: string };
-        setSourceTitle((current) => current === "Waiting for a source" ? "Tab audio" : current);
+        setSourceKind("tab-audio");
         if (audio.is_final && audio.id && !seenRef.current.has(audio.id)) {
           seenRef.current.add(audio.id);
-          setTranscript((current) => [...current, {
-            id: audio.id as string,
-            text: audio.text,
-            timestamp: audio.timestamp
-          }]);
-          setStatus("Live audio transcript · saved to MongoDB");
-          setNotes(null);
-        } else if (!audio.is_final) {
-          setAudioStatus("Listening: " + audio.text);
-        }
+          setTranscript((current) => [...current, { id: audio.id as string, text: audio.text, timestamp: audio.timestamp }]);
+          setInterimText("");
+          setStatus("Audio transcript updated");
+        } else if (!audio.is_final) setInterimText(audio.text);
         return;
       }
-
       if (message.type !== "YOUTUBE_TRANSCRIPT_DELTA" || !message.payload) return;
       const entry = message.payload as CaptionMessage;
       if (entry.title) setSourceTitle(entry.title);
+      setSourceKind("youtube");
       if (seenRef.current.has(entry.id)) return;
       seenRef.current.add(entry.id);
       setTranscript((current) => [...current, entry]);
-      setStatus("Caption detected · saving to MongoDB…");
-      setNotes(null);
-
+      setStatus("Caption received · saving");
       if (entry.sourceUrl) {
         void ensureSession(entry.sourceUrl, entry.title || "YouTube study session")
           .then((id) => enqueueSave(id, entry))
-          .then(() => setStatus("Live capture · transcript saved to MongoDB"))
-          .catch((error: unknown) => {
-            setStatus(error instanceof Error ? error.message : "Automatic transcript saving failed.");
-          });
+          .then(() => { setStatus("Caption saved"); void refreshSessions(); })
+          .catch((error: unknown) => setStatus(error instanceof Error ? error.message : "Automatic transcript saving failed."));
       }
     };
-
     chrome.runtime.onMessage.addListener(listener);
-    return () => chrome.runtime.onMessage.removeListener(listener);
-  }, []);
+    return () => { disposed = true; chrome.runtime.onMessage.removeListener(listener); };
+  }, [refreshSessions]);
 
-  async function ensureSession(url: string, sessionTitle: string): Promise<string> {
+  async function ensureSession(url: string, title: string): Promise<string> {
     if (sessionRef.current?.sourceUrl === url) return sessionRef.current.id;
     if (sessionPromiseRef.current?.sourceUrl === url) return sessionPromiseRef.current.promise;
-
     const promise = (async () => {
       const response = await fetch(apiRef.current + "/api/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: sessionTitle, source_url: url })
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, source_url: url })
       });
-      if (!response.ok) throw new Error("Session creation failed: " + response.status + " " + await response.text());
+      if (!response.ok) throw new Error("Session creation failed: " + response.status);
       const data = await response.json() as { id: string };
       sessionRef.current = { sourceUrl: url, id: data.id };
       setSessionId(data.id);
-      setStatus("Session created · saving captions automatically");
+      setSourceTitle(title);
+      setSourceKind(url.includes("youtube.com") || url.includes("youtu.be") ? "youtube" : "unknown");
       return data.id;
     })();
-
     sessionPromiseRef.current = { sourceUrl: url, promise };
-    try {
-      return await promise;
-    } finally {
-      if (sessionPromiseRef.current?.promise === promise) sessionPromiseRef.current = null;
-    }
+    try { return await promise; }
+    finally { if (sessionPromiseRef.current?.promise === promise) sessionPromiseRef.current = null; }
   }
 
   function enqueueSave(id: string, entry: TranscriptEntry): Promise<void> {
@@ -129,13 +162,11 @@ export default function App() {
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         try {
           const response = await fetch(apiRef.current + "/api/sessions/" + id + "/transcript", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+            method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ entries: [entry] })
           });
-          if (!response.ok) throw new Error("Transcript save failed: " + response.status + " " + await response.text());
-          lastError = null;
-          break;
+          if (!response.ok) throw new Error("Transcript save failed: " + response.status);
+          lastError = null; break;
         } catch (error) {
           lastError = error instanceof Error ? error : new Error("Transcript save failed.");
           if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 700));
@@ -150,11 +181,10 @@ export default function App() {
   async function startAudioCapture() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id === undefined || !tab.url) throw new Error("Open the lecture tab before starting audio capture.");
-      if (!tab.url.startsWith("https://") && !tab.url.startsWith("http://")) throw new Error("Chrome can capture audio only from a regular website tab. Open the lecture in its browser tab first.");
+      if (tab?.id === undefined || !tab.url) throw new Error("Open the lecture tab before starting capture.");
+      if (!tab.url.startsWith("https://") && !tab.url.startsWith("http://")) throw new Error("Chrome can capture audio only from a regular website tab.");
       const response = await fetch(apiRef.current + "/api/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: tab.title || "Audio lecture", source_url: tab.url })
       });
       if (!response.ok) throw new Error("Could not create an audio session: " + await response.text());
@@ -162,21 +192,16 @@ export default function App() {
       sessionRef.current = { sourceUrl: tab.url, id: session.id };
       setSessionId(session.id);
       setSourceTitle(tab.title || "Tab audio");
+      setSourceKind("tab-audio");
       setActiveTab("transcript");
-      setTranscript([]);
-      setNotes(null);
-      setFactChecks([]);
-      seenRef.current.clear();
-
+      setTranscript([]); setNotes(null); setFactChecks([]); setInterimText(""); setPacketCount(0); seenRef.current.clear();
       const result = await chrome.runtime.sendMessage({
-        type: "START_AUDIO_CAPTURE",
-        tabId: tab.id,
-        sessionId: session.id,
-        apiBaseUrl: apiRef.current
+        type: "START_AUDIO_CAPTURE", tabId: tab.id, sessionId: session.id, apiBaseUrl: apiRef.current
       }) as { started: boolean; error?: string };
       if (!result?.started) throw new Error(result?.error || "Could not start tab audio capture.");
       setRecording(true);
-      setStatus("Capturing this tab’s audio · live transcription initializing.");
+      setStatus("Capturing tab audio · connecting to transcription");
+      void refreshSessions();
     } catch (error) {
       setAudioStatus(error instanceof Error ? error.message : "Audio capture failed.");
       setRecording(false);
@@ -184,292 +209,75 @@ export default function App() {
   }
 
   async function stopAudioCapture() {
-    try {
-      await chrome.runtime.sendMessage({ type: "STOP_AUDIO_CAPTURE" });
-    } finally {
-      setRecording(false);
-      setAudioStatus("Audio capture stopped.");
-    }
+    try { await chrome.runtime.sendMessage({ type: "STOP_AUDIO_CAPTURE" }); }
+    finally { setRecording(false); setInterimText(""); setAudioStatus("Audio capture stopped."); }
   }
 
   async function saveTranscript() {
     if (!sessionId) return;
     setBusy(true);
-    try {
-      await saveQueueRef.current;
-      setStatus("All queued captions have been saved.");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Transcript save failed.");
-    } finally {
-      setBusy(false);
-    }
+    try { await saveQueueRef.current; setStatus("Queued captions saved"); }
+    catch (error) { setStatus(error instanceof Error ? error.message : "Transcript save failed."); }
+    finally { setBusy(false); }
   }
 
   async function generateNotes() {
-    if (!sessionId || transcript.length === 0) {
-      setStatus("Wait for captions or audio transcription before generating notes.");
-      return;
-    }
-    setBusy(true);
-    setNotes(null);
-    setGenerationText("");
-    setGenerationPhase("preparing");
-    setGenerationSeconds(null);
-    setStatus("Preparing your lecture transcript…");
-
+    if (!sessionId || transcript.length === 0) { setStatus("Capture lecture content before generating notes."); return; }
+    setBusy(true); setNotes(null); setGenerationText(""); setStatus("Preparing lecture transcript");
     try {
       await saveQueueRef.current;
       const response = await fetch(apiRef.current + "/api/sessions/" + sessionId + "/generate-notes/stream", { method: "POST" });
       if (!response.ok || !response.body) throw new Error(await response.text() || "Could not start note generation.");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let completed = false;
-
+      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ""; let completed = false;
       while (true) {
-        const result = await reader.read();
-        if (result.done) break;
+        const result = await reader.read(); if (result.done) break;
         buffer += decoder.decode(result.value, { stream: true });
-        const events = buffer.split("\n\n");
-        buffer = events.pop() || "";
+        const events = buffer.split("\n\n"); buffer = events.pop() || "";
         for (const rawEvent of events) {
-          const dataLine = rawEvent.split("\n").find((line) => line.startsWith("data:"));
-          if (!dataLine) continue;
-          const event = JSON.parse(dataLine.slice(5).trim()) as GenerationEvent;
-          if (event.type === "status") {
-            setGenerationPhase(event.phase);
-            setStatus(event.message);
-          } else if (event.type === "delta") {
-            setGenerationText((current) => current + event.text);
-          } else if (event.type === "complete") {
-            completed = true;
-            setNotes(event.notes);
-            setGenerationSeconds(event.metrics.generation_seconds);
-            setGenerationPhase("complete");
-            setStatus("Study notes saved · " + event.metrics.generation_seconds + "s");
-          } else if (event.type === "error") {
-            throw new Error(event.message);
-          }
+          const line = rawEvent.split("\n").find((value) => value.startsWith("data:"));
+          if (!line) continue;
+          const event = JSON.parse(line.slice(5).trim()) as GenerationEvent;
+          if (event.type === "status") setStatus(event.message);
+          else if (event.type === "delta") setGenerationText((current) => current + event.text);
+          else if (event.type === "complete") { completed = true; setNotes(event.notes); setStatus("Notes saved · " + event.metrics.generation_seconds + "s"); }
+          else if (event.type === "error") throw new Error(event.message);
         }
       }
-      if (!completed) throw new Error("The generation stream ended before notes were completed. Please retry.");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Note generation failed.");
-      setGenerationPhase("error");
-    } finally {
-      setBusy(false);
-    }
+      if (!completed) throw new Error("Generation stream ended before notes were completed. Retry.");
+    } catch (error) { setStatus(error instanceof Error ? error.message : "Note generation failed."); }
+    finally { setBusy(false); }
   }
 
   async function factCheckLecture() {
     if (!sessionId) return;
     setCheckingFacts(true);
-    setFactChecks([]);
     try {
       const response = await fetch(apiRef.current + "/api/sessions/" + sessionId + "/fact-check", { method: "POST" });
-      const data = await response.json();
+      const data = await response.json() as { detail?: string; factChecks?: FactCheck[] };
       if (!response.ok) throw new Error(data.detail || "Fact-checking failed.");
       setFactChecks(data.factChecks || []);
-      setStatus("Fact-check complete · " + (data.factChecks || []).length + " claims reviewed");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Fact-checking failed.");
-    } finally {
-      setCheckingFacts(false);
-    }
+      setStatus("Fact-check complete · " + (data.factChecks || []).length + " claims");
+    } catch (error) { setStatus(error instanceof Error ? error.message : "Fact-checking failed."); }
+    finally { setCheckingFacts(false); }
   }
 
-  const tabs = [
-    { id: "notes" as const, label: "Notes", icon: FileText },
-    { id: "transcript" as const, label: "Transcript", icon: Captions },
-    { id: "verify" as const, label: "Verify", icon: ShieldCheck }
-  ];
-
-  return (
-    <main className="app-shell">
-      <header className="floating-header">
-        <div className="header-topline">
-          <div className="app-identity">
-            <div className="app-icon"><BookOpen size={17} strokeWidth={1.8} /></div>
-            <div className="source-identity">
-              <span className="eyebrow">STUDY NOTES</span>
-              <h1 title={sourceTitle}>{sourceTitle}</h1>
-            </div>
-          </div>
-          <div className="capture-state" aria-live="polite">
-            <span className={recording ? "recording-dot is-recording" : "recording-dot"} />
-            <span>{recording ? "Capturing tab audio" : sessionId ? "Session active" : "Ready"}</span>
-          </div>
-        </div>
-        <nav className="segmented-tabs" aria-label="Study workspace">
-          {tabs.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              className={activeTab === id ? "segment is-active" : "segment"}
-              onClick={() => setActiveTab(id)}
-              aria-current={activeTab === id ? "page" : undefined}
-            >
-              <Icon size={14} strokeWidth={1.8} />
-              <span>{label}</span>
-              {id === "verify" && factChecks.length > 0 && <span className="tab-count">{factChecks.length}</span>}
-            </button>
-          ))}
-        </nav>
-      </header>
-
-      <div className="workspace-status" role="status">
-        <span className="status-mark" />
-        <span>{status}</span>
-      </div>
-
-      {activeTab === "notes" && (
-        <section className="workspace-view notes-view">
-          {notes ? (
-            <article className="paper">
-              <div className="paper-meta">LECTURE NOTES</div>
-              <h2 className="notes-title">{notes.title}</h2>
-              <section className="note-section">
-                <h3>Summary</h3>
-                <p className="reading-copy">{notes.summary}</p>
-              </section>
-              <section className="note-section">
-                <h3>Key points</h3>
-                <ul className="reading-list">{notes.key_points.map((point, index) => <li key={index}>{point}</li>)}</ul>
-              </section>
-              <section className="note-section">
-                <h3>Concepts</h3>
-                {notes.concepts.map((concept) => (
-                  <div className="definition" key={concept.term}>
-                    <h4>{concept.term}</h4>
-                    <p>{concept.explanation}</p>
-                  </div>
-                ))}
-              </section>
-              <section className="note-section">
-                <h3>Practice questions</h3>
-                {notes.questions.map((item, index) => (
-                  <details className="practice-item" key={index}>
-                    <summary>{item.question}<ChevronDown size={15} /></summary>
-                    <p>{item.answer}</p>
-                  </details>
-                ))}
-              </section>
-              {generationSeconds !== null && <p className="note-footnote">Created in {generationSeconds.toFixed(1)} seconds</p>}
-            </article>
-          ) : (
-            <div className="empty-paper">
-              <div className="empty-glyph"><FileText size={22} strokeWidth={1.5} /></div>
-              <h2>Your notes will appear here</h2>
-              <p>Capture a lecture, then turn its transcript into a clear set of study notes.</p>
-              <button className="action-button primary-action" onClick={() => setActiveTab("transcript")} disabled={!transcript.length && !sessionId}>
-                View transcript <span aria-hidden="true">→</span>
-              </button>
-            </div>
-          )}
-          {busy && (
-            <div className="progress-sheet" aria-live="polite">
-              <div className="progress-title"><LoaderCircle className="spin" size={15} /><strong>{generationPhase === "generating" ? "Writing notes" : generationPhase === "saving" ? "Saving notes" : "Preparing transcript"}</strong></div>
-              <p>{status}</p>
-              {generationText && <pre className="generation-preview">{generationText}</pre>}
-            </div>
-          )}
-          {transcript.length > 0 && !notes && !busy && (
-            <button className="action-button primary-action wide-action" onClick={generateNotes} disabled={!sessionId || recording}>
-              <FileText size={15} /> Create notes
-            </button>
-          )}
-        </section>
-      )}
-
-      {activeTab === "transcript" && (
-        <section className="workspace-view transcript-view">
-          <div className="view-heading">
-            <div><span className="eyebrow">LIVE CAPTURE</span><h2>Transcript</h2></div>
-            <span className="entry-count">{transcript.length} {transcript.length === 1 ? "line" : "lines"}</span>
-          </div>
-          <div className="capture-actions">
-            <button className={recording ? "action-button stop-action" : "action-button primary-action"} onClick={recording ? stopAudioCapture : startAudioCapture} disabled={busy}>
-              {recording ? <Square size={14} /> : <AudioLines size={15} />}
-              {recording ? "Stop capture" : "Capture tab audio"}
-            </button>
-            <button className="action-button quiet-action" onClick={saveTranscript} disabled={busy || !sessionId || !transcript.length}>
-              Save
-            </button>
-            <button className="action-button quiet-action" onClick={generateNotes} disabled={busy || recording || !sessionId || !transcriptText}>
-              {busy ? <LoaderCircle className="spin" size={14} /> : <FileText size={14} />}
-              Notes
-            </button>
-          </div>
-          {audioStatus && <p className="inline-status">{audioStatus}</p>}
-          <p className="privacy-note"><strong>Tab audio only.</strong> Captures sound playing in this Chrome tab, not your microphone. For Google Meet or Zoom, keep the meeting open in this tab before starting. The desktop Zoom app is not captured.</p>
-          <div className="transcript-paper" aria-live="polite">
-            {transcript.length ? transcript.slice(-80).map((entry) => (
-              <p className="transcript-line" key={entry.id}>
-                <time>{new Date(entry.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
-                <span>{entry.text}</span>
-              </p>
-            )) : (
-              <div className="empty-transcript">
-                <Captions size={21} strokeWidth={1.5} />
-                <p>Waiting for captions</p>
-                <span>Open a lecture and enable captions, or start tab audio recording.</span>
-              </div>
-            )}
-          </div>
-          <p className="session-reference">{sessionId ? "Session " + sessionId.slice(0, 8) : "A session is created when the first caption arrives."}</p>
-        </section>
-      )}
-
-      {activeTab === "verify" && (
-        <section className="workspace-view verify-view">
-          <div className="view-heading">
-            <div><span className="eyebrow">SOURCE REVIEW</span><h2>Fact Check</h2></div>
-            {factChecks.length > 0 && <span className="entry-count">{factChecks.length} claims</span>}
-          </div>
-          <p className="view-intro">Review claims from this lecture alongside supporting sources. Treat assessments as a starting point for research.</p>
-          <button className="action-button quiet-action verify-action" onClick={factCheckLecture} disabled={!sessionId || checkingFacts || recording || busy || !transcript.length}>
-            {checkingFacts ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />}
-            {checkingFacts ? "Checking claims…" : "Check lecture claims"}
-          </button>
-          {factChecks.length ? (
-            <div className="fact-list">
-              {factChecks.map((check) => (
-                <details className="fact-callout" key={check.id}>
-                  <summary>
-                    <span className="fact-symbol"><AlertTriangle size={15} strokeWidth={1.8} /></span>
-                    <span className="fact-summary">
-                      <strong>{check.claim}</strong>
-                      <small>{check.verdict} <span>·</span> {check.confidence} confidence</small>
-                    </span>
-                    <ChevronDown className="fact-chevron" size={15} />
-                  </summary>
-                  <div className="fact-detail">
-                    <p>{check.explanation}</p>
-                    {check.sources.map((source, index) => (
-                      <a className="source-link" key={index} href={source.url} target="_blank" rel="noreferrer">
-                        <span>{source.title || source.url}</span>
-                        {source.snippet && <small>{source.snippet}</small>}
-                      </a>
-                    ))}
-                  </div>
-                </details>
-              ))}
-            </div>
-          ) : (
-            <div className="empty-verify">
-              <CheckCircle2 size={21} strokeWidth={1.5} />
-              <p>No claims reviewed yet</p>
-              <span>Capture some lecture content, then check its verifiable claims.</span>
-            </div>
-          )}
-        </section>
-      )}
-
-      <footer className="app-footer">
-        <span>{sessionId ? "Saved to your study library" : "Your study workspace"}</span>
-        <span className="footer-separator">·</span>
-        <span>Private by design</span>
-      </footer>
-    </main>
-  );
+  return <main className="flex h-screen min-h-[420px] flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <TopBar
+      sessions={sessions} sessionId={sessionId} sourceTitle={sourceTitle} sourceKind={sourceKind}
+      recording={recording} activeTab={activeTab} factCount={factChecks.length}
+      onSessionChange={(id) => { void loadSession(id); }}
+      onTabChange={setActiveTab}
+      onCapture={() => { void (recording ? stopAudioCapture() : startAudioCapture()); }}
+      captureDisabled={busy || (!recording && !capabilities.deepgram)}
+    />
+    <div className="flex items-center gap-2 border-b border-zinc-200 bg-white px-3 py-1.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950" role="status">
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
+    </div>
+    <div className="min-h-0 flex-1 overflow-hidden">
+      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy}/>}
+      {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording)}/></div>}
+      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy)} capabilities={capabilities}/></div>}
+    </div>
+    <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span></footer>
+  </main>;
 }
