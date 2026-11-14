@@ -127,9 +127,13 @@
     playerObserver?.disconnect();
     playerObserver = new MutationObserver(() => {
       if (!document.querySelector("#movie_player")) return;
+      playerObserver?.disconnect();
+      playerObserver = undefined;
       attachObserver();
     });
-    playerObserver.observe(document.body, { childList: true, subtree: true });
+    if (!document.querySelector("#movie_player")) {
+      playerObserver.observe(document.body, { childList: true, subtree: true });
+    }
     const button = document.querySelector<HTMLElement>(".ytp-subtitles-button");
     reportCaptionState(button?.getAttribute("aria-pressed") === "true",
       "YouTube captions are off. Turn on CC to capture the transcript.");
