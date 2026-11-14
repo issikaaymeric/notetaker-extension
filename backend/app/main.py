@@ -170,11 +170,18 @@ async def _load_transcript(session_id: str) -> str:
     cursor = app.state.db.transcript_chunks.find(
         {"sessionId": session_id}, {"_id": 0, "text": 1, "timestamp": 1}
     ).sort("timestamp", 1)
-    chunks = await cursor.to_list(length=20_000)
-    text = "\n".join(item["text"] for item in chunks)
-    if len(text) > settings.max_transcript_chars:
-        raise HTTPException(status_code=413, detail=f"Transcript exceeds the configured {settings.max_transcript_chars:,}-character processing limit. Export or split the lecture into sessions.")
-    return text
+    chunks: list[str] = []
+    total_chars = 0
+    async for item in cursor:
+        chunk_text = item.get("text", "")
+        total_chars += len(chunk_text)
+        if total_chars > settings.max_transcript_chars:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Transcript exceeds the configured {settings.max_transcript_chars:,}-character processing limit. Export or split the lecture into sessions.",
+            )
+        chunks.append(chunk_text)
+    return "\n".join(chunks)
 
 
 async def _persist_notes(session_id: str, notes: StudyNotes) -> dict:
