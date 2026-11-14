@@ -3,23 +3,35 @@ import re
 from collections.abc import AsyncIterator
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from .config import settings
 from .schemas import StudyNotes
 
-SYSTEM_PROMPT = """You are an expert academic learning assistant.
-Turn lecture transcripts into accurate, useful study notes.
-Use only information supported by the transcript. Do not invent facts.
-Return valid JSON with exactly these keys:
-title (string), summary (string), key_points (array of strings),
-concepts (array of {term, explanation}), questions (array of {question, answer}).
-Create concise but useful explanations and retrieval-practice questions.
-Prioritize the most important ideas. Avoid repeating the same point.
-If the transcript is incomplete or unclear, say so in the notes."""
+
+SYSTEM_PROMPT = """You are an academic synthesis engine. Produce precise, high-density study material.
+Use only the supplied lecture material. Never add facts, examples, dates, or definitions that are not supported by it.
+Remove greetings, repetition, filler, rhetorical transitions, and generic motivational language.
+Prioritize:
+1. Accurate definitions and relationships between concepts.
+2. Important mechanisms, processes, formulas, constraints, and cause/effect relationships.
+3. Distinctions that learners commonly confuse.
+4. Concrete examples only when the lecturer supplied them.
+5. Retrieval-practice questions that test understanding and application, not trivia.
+Return one JSON object matching the requested schema exactly. Do not add keys or prose outside JSON.
+When information is unclear, explicitly mark the uncertainty instead of guessing."""
 
 
-def prepare_transcript(transcript: str, chunk_chars: int = 9000) -> tuple[str, dict]:
-    """Normalize captions, remove adjacent duplicates, and label coherent context chunks."""
+class SectionDigest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    digest: str = Field(min_length=1, max_length=5000)
+    key_points: list[str] = Field(max_length=12)
+    concepts: list[dict[str, str]] = Field(max_length=12)
+    open_questions: list[str] = Field(max_length=6)
+
+
+def prepare_transcript(transcript: str, chunk_chars: int = 24_000) -> tuple[list[str], dict]:
+    """Normalize duplicate rolling captions and split the complete transcript without truncation."""
     lines = [re.sub(r"\s+", " ", line).strip() for line in transcript.splitlines()]
     cleaned: list[str] = []
     previous = None
@@ -33,16 +45,18 @@ def prepare_transcript(transcript: str, chunk_chars: int = 9000) -> tuple[str, d
         previous = normalized
 
     normalized_text = "\n".join(cleaned)
-    original_chars = len(transcript)
-    truncated = len(normalized_text) > 80000
-    if truncated:
-        normalized_text = normalized_text[-80000:]
-        # Avoid starting in the middle of a caption line.
-        normalized_text = normalized_text.split("\n", 1)[-1]
-
     sections: list[str] = []
     current = ""
     for line in normalized_text.splitlines():
+        # A single oversized caption is split at a word boundary.
+        while len(line) > chunk_chars:
+            if current:
+                sections.append(current)
+                current = ""
+            split_at = line.rfind(" ", 0, chunk_chars)
+            split_at = split_at if split_at > 0 else chunk_chars
+            sections.append(line[:split_at])
+            line = line[split_at:].strip()
         if current and len(current) + len(line) + 1 > chunk_chars:
             sections.append(current)
             current = line
@@ -51,46 +65,105 @@ def prepare_transcript(transcript: str, chunk_chars: int = 9000) -> tuple[str, d
     if current:
         sections.append(current)
 
-    formatted = "\n\n".join(
-        f"[LECTURE SECTION {index + 1}]\n{section}"
-        for index, section in enumerate(sections)
-    )
-    return formatted, {
-        "original_characters": original_chars,
+    return sections, {
+        "original_characters": len(transcript),
         "processed_characters": len(normalized_text),
         "sections": len(sections),
-        "truncated": truncated,
+        "truncated": False,
     }
+
+
+async def _json_completion(client: httpx.AsyncClient, prompt: str, max_tokens: int) -> dict:
+    if not settings.deepseek_api_key:
+        raise RuntimeError("DEEPSEEK_API_KEY is not configured.")
+    response = await client.post(
+        f"{settings.deepseek_base_url.rstrip('/')}/chat/completions",
+        headers={"Authorization": f"Bearer {settings.deepseek_api_key}"},
+        json={
+            "model": settings.deepseek_model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.1,
+            "max_tokens": max_tokens,
+        },
+    )
+    response.raise_for_status()
+    choices = response.json().get("choices") or []
+    if not choices:
+        raise ValueError("DeepSeek returned no choices.")
+    content = (choices[0].get("message") or {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("DeepSeek returned an empty structured response.")
+    parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("DeepSeek structured response must be a JSON object.")
+    return parsed
+
+
+async def _map_section(client: httpx.AsyncClient, section: str, index: int, total: int) -> SectionDigest:
+    prompt = (
+        f"Analyze lecture section {index + 1} of {total}. Extract only its important learning content. "
+        "Return JSON with exactly: digest (string), key_points (string array), "
+        "concepts (array of objects with term and explanation), open_questions (string array). "
+        "Do not invent missing context. Keep the digest compact and preserve technical terms.\n\n"
+        f"LECTURE SECTION:\n{section}"
+    )
+    parsed = await _json_completion(client, prompt, 500)
+    return SectionDigest.model_validate(parsed)
+
+
+async def _reduce_digests(client: httpx.AsyncClient, digests: list[str]) -> list[str]:
+    current = digests
+    while len(current) > 6:
+        reduced: list[str] = []
+        for offset in range(0, len(current), 6):
+            group = current[offset:offset + 6]
+            parsed = await _json_completion(
+                client,
+                "Merge these lecture digests without losing distinct concepts, definitions, "
+                "relationships, caveats, or unresolved points. Remove overlap. Return JSON "
+                "with exactly one key: digest (string). Do not add outside knowledge.\n\n"
+                + "\n\n".join(group),
+                700,
+            )
+            digest = parsed.get("digest")
+            if not isinstance(digest, str) or not digest.strip():
+                raise ValueError("DeepSeek returned an invalid intermediate reduction.")
+            reduced.append(digest)
+        current = reduced
+    return current
 
 
 async def stream_study_notes(transcript: str) -> AsyncIterator[str]:
     if not settings.deepseek_api_key:
         raise RuntimeError("DEEPSEEK_API_KEY is not configured.")
 
-    prepared, _ = prepare_transcript(transcript)
-    payload = {
-        "model": settings.deepseek_model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    "Create complete academic study notes from the lecture transcript below. "
-                    "Consider all lecture sections together and return one coherent set of notes. "
-                    "Keep the JSON concise but sufficiently detailed.\n\n"
-                    f"{prepared}"
-                ),
-            },
-        ],
-        "response_format": {"type": "json_object"},
-        "thinking": {"type": "disabled"},
-        "temperature": 0.2,
-        "max_tokens": 3500,
-        "stream": True,
-    }
-
-    timeout = httpx.Timeout(120.0, connect=10.0)
+    sections, _ = prepare_transcript(transcript)
+    timeout = httpx.Timeout(settings.ai_request_timeout_seconds, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
+        digests: list[SectionDigest] = []
+        for index, section in enumerate(sections):
+            digests.append(await _map_section(client, section, index, len(sections)))
+
+        reduced = await _reduce_digests(
+            client,
+            [
+                json.dumps(item.model_dump(), ensure_ascii=False)
+                for item in digests
+            ],
+        )
+        final_prompt = (
+            "Create the final StudyNotes JSON object from the following complete lecture synthesis. "
+            "The exact schema is: title (string), summary (string), key_points (string array), "
+            "concepts (array of {term, explanation}), questions (array of {question, answer}). "
+            "Keep the summary concise and information-dense. Include definitions and important "
+            "relationships. Produce 5-10 meaningful retrieval questions with answers. "
+            "Do not add facts not present in the synthesis. Return only the JSON object.\n\n"
+            + "\n\n".join(reduced)
+        )
         async with client.stream(
             "POST",
             f"{settings.deepseek_base_url.rstrip('/')}/chat/completions",
@@ -98,7 +171,17 @@ async def stream_study_notes(transcript: str) -> AsyncIterator[str]:
                 "Authorization": f"Bearer {settings.deepseek_api_key}",
                 "Accept": "text/event-stream",
             },
-            json=payload,
+            json={
+                "model": settings.deepseek_model,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": final_prompt},
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.1,
+                "max_tokens": 3500,
+                "stream": True,
+            },
         ) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():
@@ -111,12 +194,11 @@ async def stream_study_notes(transcript: str) -> AsyncIterator[str]:
                 choices = event.get("choices") or []
                 if not choices:
                     continue
-                delta = choices[0].get("delta") or {}
-                content = delta.get("content")
+                content = ((choices[0].get("delta") or {}).get("content"))
                 if content:
                     yield content
 
 
 async def generate_study_notes(transcript: str) -> StudyNotes:
     parts = [part async for part in stream_study_notes(transcript)]
-    return StudyNotes.model_validate(json.loads("".join(parts)))
+    return StudyNotes.model_validate_json("".join(parts))
