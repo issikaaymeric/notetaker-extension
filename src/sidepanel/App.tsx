@@ -52,9 +52,10 @@ export default function App() {
     if (!id) return;
     setBusy(true);
     try {
-      const [transcriptResponse, checksResponse] = await Promise.all([
+      const [transcriptResponse, checksResponse, notesResponse] = await Promise.all([
         fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/transcript?limit=5000"),
-        fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/fact-checks").catch(() => null)
+        fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/fact-checks").catch(() => null),
+        fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(id) + "/notes").catch(() => null)
       ]);
       if (!transcriptResponse.ok) throw new Error("Could not load this session's transcript.");
       const data = await transcriptResponse.json() as { entries?: TranscriptEntry[] };
@@ -63,6 +64,7 @@ export default function App() {
       seenRef.current = new Set(entries.map((entry) => entry.id));
       const selected = sessions.find((item) => item.id === id);
       if (selected) {
+        setSourceUrl(selected.sourceUrl || "");
         setSourceTitle(selected.title);
         setSourceKind(selected.sourceUrl?.includes("youtube.com") || selected.sourceUrl?.includes("youtu.be") ? "youtube" : "tab-audio");
         sessionRef.current = { id, sourceUrl: selected.sourceUrl };
@@ -71,7 +73,10 @@ export default function App() {
         const checks = await checksResponse.json() as { factChecks?: FactCheck[] };
         setFactChecks(checks.factChecks || []);
       } else setFactChecks([]);
-      setNotes(null);
+      if (notesResponse?.ok) {
+        const notesData = await notesResponse.json() as { notes?: StudyNotes | null };
+        setNotes(notesData.notes || null);
+      } else setNotes(null);
       setSessionId(id);
       setActiveTab("transcript");
       setStatus("Session loaded · " + entries.length.toLocaleString() + " transcript segments");
