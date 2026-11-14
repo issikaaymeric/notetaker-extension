@@ -64,7 +64,7 @@ export function TopBar(props: {
       <span className="shrink-0 rounded-md bg-zinc-100 px-2 py-2 text-[9px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{sourceLabel}</span>
       <button type="button" onClick={props.onCapture} disabled={props.captureDisabled} className={recording ? "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 text-[10px] font-semibold text-rose-700 disabled:opacity-40 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300" : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-zinc-900 px-2.5 text-[10px] font-semibold text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"}>
         {recording ? <Square size={12}/> : <AudioLines size={13}/>}
-        {recording ? "Stop" : "Start"}
+        {recording ? "Stop capture" : "Start capture"}
       </button>
     </div>
     <nav aria-label="Workspace views" className="mt-2 grid grid-cols-3 gap-1 rounded-md bg-zinc-100 p-1 dark:bg-zinc-900">
@@ -104,7 +104,7 @@ export function NotesSkeleton() {
 export function NotesView({ notes, busy, generationText, onGenerate, canGenerate }: {
   notes: StudyNotes | null; busy: boolean; generationText: string; onGenerate: () => void; canGenerate: boolean;
 }) {
-  if (busy && !notes) return <div className="space-y-3 p-3"><NotesSkeleton/><p className="text-center font-mono text-[10px] text-zinc-500">Generating structured notes…</p>{generationText && <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-100 p-2 font-mono text-[10px] text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">{generationText.slice(-1200)}</pre>}</div>;
+  if (busy && !notes) return <div className="space-y-3 p-3"><NotesSkeleton/><p className="text-center font-mono text-[10px] text-zinc-500">Generating structured notes…</p>{generationText && <p className="text-center font-mono text-[9px] text-zinc-400">Receiving structured response · {generationText.length.toLocaleString()} characters</p>}</div>;
   if (!notes) return <EmptyState icon={<FileText size={20}/>} title="No notes yet" description="Capture lecture content, then generate structured notes." action={canGenerate ? <button onClick={onGenerate} className="mt-3 rounded-md bg-zinc-900 px-3 py-2 text-xs font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">Generate notes</button> : undefined}/>;
   return <article className="space-y-5 p-4">
     <div><div className="font-mono text-[9px] font-semibold uppercase tracking-widest text-zinc-500">Lecture notes</div><h2 className="mt-2 text-xl font-semibold leading-tight tracking-tight text-zinc-950 dark:text-zinc-50">{notes.title}</h2></div>
