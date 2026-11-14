@@ -22,6 +22,7 @@ from .config import settings
 from .fact_check import fact_check_session
 
 logger = logging.getLogger(__name__)
+active_audio_sessions: set[str] = set()
 
 
 @asynccontextmanager
@@ -411,6 +412,11 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
         await websocket.send_json({"type": "error", "message": "Session not found."})
         await websocket.close(code=1008)
         return
+    if session_id in active_audio_sessions:
+        await websocket.send_json({"type": "error", "message": "This session already has an active audio stream."})
+        await websocket.close(code=1013)
+        return
+    active_audio_sessions.add(session_id)
 
     deepgram_url = (
         "wss://api.deepgram.com/v1/listen?"
@@ -562,6 +568,7 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
         except Exception:
             pass
     finally:
+        active_audio_sessions.discard(session_id)
         stop_event.set()
         if writer_task:
             try:
