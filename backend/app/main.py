@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
 from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError
+from pymongo import ReturnDocument
 import websockets
 
 from .database import connect_database, close_database
@@ -81,6 +82,21 @@ async def list_sessions(limit: int = Query(default=20, ge=1, le=100)):
         ]
     }
 
+
+
+
+async def _enforce_ai_rate_limit(session_id: str, operation: str, limit: int):
+    now = datetime.now(timezone.utc)
+    bucket = now.strftime("%Y%m%d%H")
+    key = f"{session_id}:{operation}:{bucket}"
+    record = await app.state.db.ai_rate_limits.find_one_and_update(
+        {"_id": key},
+        {"$inc": {"count": 1}, "$setOnInsert": {"sessionId": session_id, "operation": operation, "createdAt": now}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    if record and record.get("count", 0) > limit:
+        raise HTTPException(status_code=429, detail=f"Rate limit reached for {operation}. Try again next hour.")
 
 @app.get("/api/sessions/{session_id}/transcript")
 async def get_transcript(session_id: str, limit: int = Query(default=2000, ge=1, le=5000)):
@@ -232,10 +248,26 @@ async def export_session(session_id: str, format: str = Query(default="markdown"
     })
 
 
+@app.get("/api/sessions/{session_id}/notes")
+async def get_notes(session_id: str):
+    if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    document = await app.state.db.notes.find_one({"sessionId": session_id}, {"_id": 0})
+    if not document:
+        return {"sessionId": session_id, "notes": None}
+    updated_at = document.get("updatedAt")
+    return {
+        "sessionId": session_id,
+        "notes": document.get("notes"),
+        "updatedAt": updated_at.isoformat() if updated_at else None,
+    }
+
+
 @app.post("/api/sessions/{session_id}/generate-notes")
 async def create_notes(session_id: str):
     if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Session not found.")
+    await _enforce_ai_rate_limit(session_id, "notes", 3)
     transcript = await _load_transcript(session_id)
     if not transcript.strip():
         raise HTTPException(status_code=400, detail="The session has no transcript yet.")
@@ -313,6 +345,7 @@ async def create_fact_checks(session_id: str):
         raise HTTPException(status_code=404, detail="Session not found.")
     if not settings.tavily_api_key or not settings.deepseek_api_key:
         raise HTTPException(status_code=503, detail="TAVILY_API_KEY and DEEPSEEK_API_KEY are required for grounded fact-checking.")
+    await _enforce_ai_rate_limit(session_id, "fact-check", 2)
     transcript = await _load_transcript(session_id)
     if not transcript.strip():
         raise HTTPException(status_code=400, detail="The session has no transcript yet.")
