@@ -1,4 +1,4 @@
-# Study Notes AI — Chrome Extension
+# Notetaker — Chrome Extension
 
 A Chrome Manifest V3 learning assistant that captures YouTube captions or user-initiated tab audio, stores lecture sessions and transcripts in MongoDB Atlas, generates structured study notes with DeepSeek, and checks factual claims against external search evidence.
 
