@@ -117,3 +117,39 @@ Check `http://127.0.0.1:8000/health`.
 - Claim extraction is capped at five claims per request to control latency and API usage.
 - YouTube caption selectors can change and need continued testing.
 - Authentication, per-user authorization, export formats and production deployment remain future hardening work.
+
+## Production hardening (0.2.0)
+
+### Backend contracts
+
+- `GET /api/capabilities` returns `deepgram_enabled`, `tavily_enabled`, and `deepseek_enabled` without exposing provider credentials.
+- `GET /api/sessions/{session_id}/notes` restores persisted notes.
+- `GET /api/sessions/{session_id}/export?format=markdown|json` downloads notes, transcript, and fact-check citations.
+- Transcript requests are validated and bounded. AI operations have per-session hourly limits.
+- Fact-check results are idempotently cached by the SHA-256 digest of the transcript.
+- DeepSeek notes use hierarchical map/reduce over the complete transcript, followed by strict Pydantic validation.
+- Fact-check verdicts are restricted to `supported`, `contradicted`, `mixed`, or `unverified`; assessment prompts may use only returned Tavily snippets.
+- Deepgram final segments are buffered and bulk-written to MongoDB. The WebSocket proxy handles client heartbeats, provider keepalives, finalization, task cancellation, and writer cleanup.
+
+### MV3 audio behavior
+
+The offscreen document owns the media stream and WebSocket so the service worker can restart without owning the capture lifecycle. It reconnects with bounded exponential backoff and retains up to approximately five seconds of PCM while reconnecting. Audio is captured from the active browser tab, not the microphone.
+
+### Backend environment
+
+Copy `backend/.env.example` and configure the required values in Render. New guardrail settings are optional and have defaults:
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `MAX_TRANSCRIPT_CHARS` | `600000` | Maximum transcript size loaded for AI processing |
+| `MAX_FACT_CHECK_CHARS` | `120000` | Maximum fact-check input |
+| `MAX_FACT_CHECK_CLAIMS` | `5` | Maximum claims searched per run |
+| `TRANSCRIPT_WRITE_BATCH_SIZE` | `20` | MongoDB write-behind batch size |
+| `TRANSCRIPT_WRITE_FLUSH_SECONDS` | `1.0` | Maximum normal write-behind delay |
+| `AI_REQUEST_TIMEOUT_SECONDS` | `120` | DeepSeek request timeout |
+
+### Deployment verification
+
+After pulling the latest branch, run `npm ci` and `npm run build` in the extension root. For the backend, run `python -m compileall -q backend/app` and exercise the REST/WebSocket flows against a staging MongoDB database before promoting the Render deployment.
+
+**Production security note:** session IDs currently function as bearer identifiers and the API does not yet have user authentication/authorization. Do not expose private lecture data to untrusted clients until an identity layer and per-user ownership checks are added. CORS is not an authentication boundary.
