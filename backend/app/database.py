@@ -1,4 +1,4 @@
-from pymongo import AsyncMongoClient
+from pymongo import AsyncMongoClient, ASCENDING, DESCENDING
 from .config import settings
 
 client: AsyncMongoClient | None = None
@@ -6,16 +6,26 @@ client: AsyncMongoClient | None = None
 
 async def connect_database():
     global client
-    client = AsyncMongoClient(settings.mongodb_uri)
+    client = AsyncMongoClient(
+        settings.mongodb_uri,
+        serverSelectionTimeoutMS=10_000,
+        connectTimeoutMS=10_000,
+        retryWrites=True,
+    )
     database = client[settings.mongodb_database]
     await database.command("ping")
-    await database.sessions.create_index("createdAt")
+    await database.sessions.create_index([("createdAt", DESCENDING)])
     await database.transcript_chunks.create_index(
-        [("sessionId", 1), ("chunkId", 1)], unique=True
+        [("sessionId", ASCENDING), ("chunkId", ASCENDING)], unique=True
     )
-    await database.transcript_chunks.create_index([("sessionId", 1), ("timestamp", 1)])
-    await database.notes.create_index([("sessionId", 1), ("updatedAt", -1)])
-    await database.fact_checks.create_index([("sessionId", 1), ("checkedAt", -1)])
+    await database.transcript_chunks.create_index(
+        [("sessionId", ASCENDING), ("timestamp", ASCENDING), ("chunkId", ASCENDING)]
+    )
+    await database.notes.create_index([("sessionId", ASCENDING)], unique=True)
+    await database.fact_checks.create_index(
+        [("sessionId", ASCENDING), ("checkedAt", DESCENDING)]
+    )
+    await database.fact_check_jobs.create_index([("updatedAt", ASCENDING)])
     return database
 
 
