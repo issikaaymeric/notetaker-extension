@@ -107,6 +107,10 @@ export default function App() {
         if (/connected|active/i.test(nextStatus)) setRecording(true);
         return;
       }
+      if (message.type === "YOUTUBE_CAPTION_STATUS" && message.payload) {
+        setStatus(message.payload.message || "YouTube captions status changed.");
+        return;
+      }
       if (message.type === "AUDIO_PACKET_STATUS") {
         setPacketCount(Number(message.packetCount) || 0);
         return;
@@ -140,6 +144,68 @@ export default function App() {
     chrome.runtime.onMessage.addListener(listener);
     return () => { disposed = true; chrome.runtime.onMessage.removeListener(listener); };
   }, [refreshSessions]);
+
+  useEffect(() => {
+    let disposed = false;
+    chrome.storage.local.get(["activeWorkspaceCache", "audioCaptureState"]).then(async (stored) => {
+      const cached = stored.activeWorkspaceCache as {
+        sessionId?: string; sourceTitle?: string; sourceKind?: SourceKind; sourceUrl?: string;
+        transcript?: TranscriptEntry[]; notes?: StudyNotes | null; factChecks?: FactCheck[]; activeTab?: WorkspaceTab;
+      } | undefined;
+      if (cached) {
+        setSessionId(cached.sessionId || "");
+        setSourceTitle(cached.sourceTitle || "Waiting for a source");
+        setSourceKind(cached.sourceKind || "unknown");
+        setSourceUrl(cached.sourceUrl || "");
+        setTranscript(cached.transcript || []);
+        setNotes(cached.notes || null);
+        setFactChecks(cached.factChecks || []);
+        setActiveTab(cached.activeTab || "transcript");
+        if (cached.sessionId) {
+          sessionRef.current = { id: cached.sessionId, sourceUrl: cached.sourceUrl || "" };
+          seenRef.current = new Set((cached.transcript || []).map((entry) => entry.id));
+        }
+      }
+      const persisted = stored.audioCaptureState as { active?: boolean; sessionId?: string } | undefined;
+      if (persisted?.active) setRecording(true);
+      const state = await chrome.runtime.sendMessage({ type: "GET_AUDIO_CAPTURE_STATE" }).catch(() => null) as { active?: boolean; sessionId?: string; packetCount?: number; status?: string } | null;
+      if (!disposed && state?.active) {
+        setRecording(true);
+        setPacketCount(state.packetCount || 0);
+        setAudioStatus(state.status || "Restored active tab-audio capture");
+        if (state.sessionId) setSessionId(state.sessionId);
+      }
+      if (cached?.sessionId) {
+        void fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(cached.sessionId) + "/transcript?limit=5000")
+          .then((response) => response.ok ? response.json() : null)
+          .then((remote) => {
+            if (!disposed && remote?.entries) {
+              setTranscript(remote.entries);
+              seenRef.current = new Set(remote.entries.map((entry: TranscriptEntry) => entry.id));
+            }
+          }).catch(() => undefined);
+        void fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(cached.sessionId) + "/notes")
+          .then((response) => response.ok ? response.json() : null)
+          .then((remote) => { if (!disposed && remote?.notes) setNotes(remote.notes); })
+          .catch(() => undefined);
+      }
+    });
+    return () => { disposed = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    const timer = window.setTimeout(() => {
+      void chrome.storage.local.set({
+        activeWorkspaceCache: {
+          sessionId, sourceTitle, sourceKind, sourceUrl,
+          transcript: transcript.slice(-300), notes, factChecks, activeTab,
+          cachedAt: Date.now()
+        }
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, sourceTitle, sourceKind, sourceUrl, transcript, notes, factChecks, activeTab]);
 
   async function ensureSession(url: string, title: string): Promise<string> {
     if (sessionRef.current?.sourceUrl === url) return sessionRef.current.id;
@@ -269,6 +335,24 @@ export default function App() {
     finally { setCheckingFacts(false); }
   }
 
+  async function downloadExport(format: "markdown" | "json") {
+    if (!sessionId) return;
+    try {
+      const response = await fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(sessionId) + "/export?format=" + format);
+      if (!response.ok) throw new Error("Export failed: " + response.status);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "notetaker-" + sessionId + (format === "markdown" ? ".md" : ".json");
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setStatus("Session export downloaded");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Export failed.");
+    }
+  }
+
   return <main className="flex h-screen min-h-[420px] flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
     <TopBar
       sessions={sessions} sessionId={sessionId} sourceTitle={sourceTitle} sourceKind={sourceKind}
@@ -282,10 +366,10 @@ export default function App() {
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
     </div>
     <div className="min-h-0 flex-1 overflow-hidden">
-      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram}/>}
+      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram_enabled}/>}
       {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording)}/></div>}
       {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily_enabled && capabilities.deepseek_enabled)} capabilities={capabilities}/></div>}
     </div>
-    <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span></footer>
+    <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span>{sessionId && <><span>·</span><button onClick={() => void downloadExport("markdown")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">MD</button><button onClick={() => void downloadExport("json")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">JSON</button></>}</footer>
   </main>;
 }
