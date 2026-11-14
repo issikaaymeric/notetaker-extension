@@ -116,7 +116,7 @@ export function NotesView({ notes, busy, generationText, onGenerate, canGenerate
 }
 
 export function TranscriptView({ entries, interimText, recording, packetCount, onSave, onGenerate, canGenerate, busy }: {
-  entries: TranscriptEntry[]; interimText: string; recording: boolean; packetCount: number; onSave: () => void; onGenerate: () => void; canGenerate: boolean; busy: boolean;
+  entries: TranscriptEntry[]; interimText: string; recording: boolean; packetCount: number; onSave: () => void; onGenerate: () => void; canGenerate: boolean; busy: boolean; deepgramAvailable: boolean;
 }) {
   const [page, setPage] = useState(0);
   const [following, setFollowing] = useState(true);
@@ -129,6 +129,7 @@ export function TranscriptView({ entries, interimText, recording, packetCount, o
   const goLive = () => { setPage(Math.max(0, pageCount - 1)); setFollowing(true); scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); };
   return <section className="flex min-h-0 flex-1 flex-col">
     <AudioFlowIndicator recording={recording} packetCount={packetCount} interimText={interimText}/>
+    {!props.deepgramAvailable && <div className="mx-3 mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[10px] leading-4 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">Tab audio transcription is unavailable. Add <code className="font-mono">DEEPGRAM_API_KEY</code> to the backend environment. YouTube captions can still be captured.</div>}
     <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
       <div><h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Transcript</h2><p className="font-mono text-[9px] text-zinc-500">{entries.length.toLocaleString()} segments · page {currentPage + 1}/{pageCount}</p></div>
       <div className="flex gap-1.5"><button onClick={onSave} disabled={!entries.length || busy} className="rounded border border-zinc-200 px-2 py-1.5 text-[10px] font-medium text-zinc-700 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300">Save</button><button onClick={onGenerate} disabled={!canGenerate || busy || recording} className="rounded bg-zinc-900 px-2 py-1.5 text-[10px] font-semibold text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900">Notes</button></div>
