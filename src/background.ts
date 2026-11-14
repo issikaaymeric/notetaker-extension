@@ -31,7 +31,7 @@ async function ensureOffscreenDocument() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === "YOUTUBE_TRANSCRIPT_DELTA" && sender.tab && !message.__relayed) {
+  if ((message?.type === "YOUTUBE_TRANSCRIPT_DELTA" || message?.type === "YOUTUBE_CAPTION_STATUS") && sender.tab && !message.__relayed) {
     chrome.runtime.sendMessage({ ...message, __relayed: true }).catch(() => undefined);
     sendResponse({ received: true });
     return false;
