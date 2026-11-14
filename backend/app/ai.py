@@ -6,7 +6,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import settings
-from .schemas import StudyNotes
+from .schemas import Concept, StudyNotes
 
 
 SYSTEM_PROMPT = """You are an academic synthesis engine. Produce precise, high-density study material.
@@ -26,7 +26,7 @@ class SectionDigest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     digest: str = Field(min_length=1, max_length=5000)
     key_points: list[str] = Field(max_length=12)
-    concepts: list[dict[str, str]] = Field(max_length=12)
+    concepts: list[Concept] = Field(max_length=12)
     open_questions: list[str] = Field(max_length=6)
 
 
