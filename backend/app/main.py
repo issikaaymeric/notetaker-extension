@@ -285,6 +285,7 @@ async def create_notes(session_id: str):
 async def create_notes_stream(session_id: str):
     if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Session not found.")
+    await _enforce_ai_rate_limit(session_id, "notes", 3)
     transcript = await _load_transcript(session_id)
     if not transcript.strip():
         raise HTTPException(status_code=400, detail="The session has no transcript yet.")
@@ -345,7 +346,6 @@ async def create_fact_checks(session_id: str):
         raise HTTPException(status_code=404, detail="Session not found.")
     if not settings.tavily_api_key or not settings.deepseek_api_key:
         raise HTTPException(status_code=503, detail="TAVILY_API_KEY and DEEPSEEK_API_KEY are required for grounded fact-checking.")
-    await _enforce_ai_rate_limit(session_id, "fact-check", 2)
     transcript = await _load_transcript(session_id)
     if not transcript.strip():
         raise HTTPException(status_code=400, detail="The session has no transcript yet.")
@@ -361,6 +361,7 @@ async def create_fact_checks(session_id: str):
             return {"sessionId": session_id, "factChecks": existing.get("factChecks", []), "cached": True}
         raise HTTPException(status_code=409, detail="Fact-checking is already running for this transcript.")
 
+    await _enforce_ai_rate_limit(session_id, "fact-check", 2)
     now = datetime.now(timezone.utc)
     try:
         await app.state.db.fact_check_jobs.insert_one({
