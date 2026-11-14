@@ -359,7 +359,11 @@ async def create_fact_checks(session_id: str):
     if existing:
         if existing.get("status") == "completed":
             return {"sessionId": session_id, "factChecks": existing.get("factChecks", []), "cached": True}
-        raise HTTPException(status_code=409, detail="Fact-checking is already running for this transcript.")
+        updated_at = existing.get("updatedAt")
+        if updated_at and (datetime.now(timezone.utc) - updated_at).total_seconds() > 900:
+            await app.state.db.fact_check_jobs.delete_one({"_id": job_id, "status": "running"})
+        else:
+            raise HTTPException(status_code=409, detail="Fact-checking is already running for this transcript.")
 
     await _enforce_ai_rate_limit(session_id, "fact-check", 2)
     now = datetime.now(timezone.utc)
