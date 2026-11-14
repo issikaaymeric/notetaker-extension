@@ -311,29 +311,48 @@ async def get_fact_checks(session_id: str):
 async def create_fact_checks(session_id: str):
     if not await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Session not found.")
-    if not settings.tavily_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="TAVILY_API_KEY is not configured. Add it to backend/.env to enable source verification.",
-        )
+    if not settings.tavily_api_key or not settings.deepseek_api_key:
+        raise HTTPException(status_code=503, detail="TAVILY_API_KEY and DEEPSEEK_API_KEY are required for grounded fact-checking.")
     transcript = await _load_transcript(session_id)
     if not transcript.strip():
         raise HTTPException(status_code=400, detail="The session has no transcript yet.")
+    if len(transcript) > settings.max_fact_check_chars:
+        raise HTTPException(status_code=413, detail=f"Fact-checking is limited to {settings.max_fact_check_chars:,} transcript characters. Split the lecture into smaller sessions.")
+
+    # The transcript digest is a stable idempotency key shared by all API workers.
+    fingerprint = hashlib.sha256(transcript.encode("utf-8")).hexdigest()
+    job_id = f"{session_id}:{fingerprint}"
+    existing = await app.state.db.fact_check_jobs.find_one({"_id": job_id})
+    if existing:
+        if existing.get("status") == "completed":
+            return {"sessionId": session_id, "factChecks": existing.get("factChecks", []), "cached": True}
+        raise HTTPException(status_code=409, detail="Fact-checking is already running for this transcript.")
+
+    now = datetime.now(timezone.utc)
+    try:
+        await app.state.db.fact_check_jobs.insert_one({
+            "_id": job_id, "sessionId": session_id, "fingerprint": fingerprint,
+            "status": "running", "createdAt": now, "updatedAt": now,
+        })
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Fact-checking is already running for this transcript.")
+
     try:
         checks = await fact_check_session(app.state.db, session_id, transcript)
-        return {"sessionId": session_id, "factChecks": [
-            {**item, "checkedAt": item["checkedAt"].isoformat()} for item in checks
-        ]}
+        safe_checks = [{**item, "checkedAt": item["checkedAt"].isoformat()} for item in checks]
+        await app.state.db.fact_check_jobs.update_one(
+            {"_id": job_id},
+            {"$set": {"status": "completed", "factChecks": safe_checks, "updatedAt": datetime.now(timezone.utc)}},
+        )
+        return {"sessionId": session_id, "factChecks": safe_checks, "cached": False}
     except Exception as exc:
+        await app.state.db.fact_check_jobs.delete_one({"_id": job_id, "status": "running"})
         logger.exception("Fact-check failed for session %s", session_id)
         provider_status = getattr(getattr(exc, "response", None), "status_code", None)
-        detail = "Fact-checking failed. Check the backend terminal for the provider error."
+        detail = "Fact-checking failed. Check backend logs for the provider error."
         if provider_status:
             detail += f" Provider returned HTTP {provider_status}."
-        raise HTTPException(
-            status_code=502,
-            detail=detail,
-        ) from exc
+        raise HTTPException(status_code=502, detail=detail) from exc
 
 
 @app.websocket("/ws/audio/{session_id}")
