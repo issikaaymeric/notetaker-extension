@@ -126,6 +126,7 @@ export function TranscriptView({ entries, interimText, recording, packetCount, a
   const currentPage = Math.min(page, pageCount - 1);
   const visible = useMemo(() => entries.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE), [entries, currentPage]);
   useEffect(() => { if (following) setPage(Math.max(0, pageCount - 1)); }, [entries.length, pageCount, following]);
+  useEffect(() => { if (following && scrollRef.current) scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "auto" }); }, [currentPage, entries.length, following]);
   const goLive = () => { setPage(Math.max(0, pageCount - 1)); setFollowing(true); scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); };
   return <section className="flex min-h-0 flex-1 flex-col">
     <AudioFlowIndicator recording={recording} packetCount={packetCount} interimText={interimText}/>
