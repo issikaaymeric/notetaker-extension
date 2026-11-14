@@ -528,7 +528,13 @@ async def transcribe_audio(websocket: WebSocket, session_id: str):
             audio_task = asyncio.create_task(receive_audio())
             transcript_task = asyncio.create_task(receive_transcripts())
             keepalive_task = asyncio.create_task(provider_keepalive())
-            active_tasks = {audio_task, transcript_task, keepalive_task}
+
+            async def monitor_writer():
+                await asyncio.shield(writer_task)
+                raise RuntimeError("Transcript write-behind worker stopped unexpectedly.")
+
+            writer_monitor_task = asyncio.create_task(monitor_writer())
+            active_tasks = {audio_task, transcript_task, keepalive_task, writer_monitor_task}
             done, pending = await asyncio.wait(active_tasks, return_when=asyncio.FIRST_COMPLETED)
             if graceful_stop.is_set() and transcript_task in pending:
                 try:
