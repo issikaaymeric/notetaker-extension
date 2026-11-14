@@ -25,6 +25,8 @@ async def connect_database():
     await database.fact_checks.create_index(
         [("sessionId", ASCENDING), ("checkedAt", DESCENDING)]
     )
+    await database.fact_check_jobs.create_index("updatedAt", expireAfterSeconds=86_400)
+    await database.ai_rate_limits.create_index("createdAt", expireAfterSeconds=172_800)
     await database.fact_check_jobs.create_index([("updatedAt", ASCENDING)])
     return database
 
