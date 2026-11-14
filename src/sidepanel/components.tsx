@@ -101,11 +101,11 @@ export function NotesSkeleton() {
   </div>;
 }
 
-export function NotesView({ notes, busy, generationText, onGenerate, canGenerate }: {
-  notes: StudyNotes | null; busy: boolean; generationText: string; onGenerate: () => void; canGenerate: boolean;
+export function NotesView({ notes, busy, generationText, onGenerate, canGenerate, deepseekAvailable }: {
+  notes: StudyNotes | null; busy: boolean; generationText: string; onGenerate: () => void; canGenerate: boolean; deepseekAvailable: boolean;
 }) {
   if (busy && !notes) return <div className="space-y-3 p-3"><NotesSkeleton/><p className="text-center font-mono text-[10px] text-zinc-500">Generating structured notes…</p>{generationText && <p className="text-center font-mono text-[9px] text-zinc-400">Receiving structured response · {generationText.length.toLocaleString()} characters</p>}</div>;
-  if (!notes) return <EmptyState icon={<FileText size={20}/>} title="No notes yet" description="Capture lecture content, then generate structured notes." action={canGenerate ? <button onClick={onGenerate} className="mt-3 rounded-md bg-zinc-900 px-3 py-2 text-xs font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">Generate notes</button> : undefined}/>;
+  if (!notes) return <div className="space-y-2 p-3">{!deepseekAvailable && <FeatureNotice title="Note generation unavailable" detail="Add DEEPSEEK_API_KEY to the backend environment to generate structured notes."/>}<EmptyState icon={<FileText size={20}/>} title="No notes yet" description="Capture lecture content, then generate structured notes." action={canGenerate && deepseekAvailable ? <button onClick={onGenerate} className="mt-3 rounded-md bg-zinc-900 px-3 py-2 text-xs font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">Generate notes</button> : undefined}/></div>;
   return <article className="space-y-5 p-4">
     <div><div className="font-mono text-[9px] font-semibold uppercase tracking-widest text-zinc-500">Lecture notes</div><h2 className="mt-2 text-xl font-semibold leading-tight tracking-tight text-zinc-950 dark:text-zinc-50">{notes.title}</h2></div>
     <section><SectionTitle>Summary</SectionTitle><p className="text-[13px] leading-6 text-zinc-700 dark:text-zinc-300">{notes.summary}</p></section>
