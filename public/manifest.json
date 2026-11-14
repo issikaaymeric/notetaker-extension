@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Study Notes AI",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Capture browser-tab audio or YouTube captions and turn lectures into structured study notes.",
   "permissions": [
     "storage",
