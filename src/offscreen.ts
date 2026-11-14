@@ -87,7 +87,12 @@ function connectSocket() {
       if (payload.type === "transcript") {
         void chrome.runtime.sendMessage({ type: "AUDIO_TRANSCRIPT", payload }).catch(() => undefined);
       } else if (payload.type === "error") {
-        sendStatus(payload.message || "Transcription provider error.");
+        const message = payload.message || "Transcription provider error.";
+        if (/not configured|session not found|unauthorized/i.test(message)) {
+          shouldReconnect = false;
+          clearConnectionTimers();
+        }
+        sendStatus(message);
       } else {
         sendStatus(payload.message || payload.type || "Audio stream active");
       }
