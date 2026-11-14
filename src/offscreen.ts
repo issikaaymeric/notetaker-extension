@@ -89,8 +89,8 @@ function connectSocket() {
       } else if (payload.type === "error") {
         const message = payload.message || "Transcription provider error.";
         if (/not configured|session not found|unauthorized/i.test(message)) {
-          shouldReconnect = false;
-          clearConnectionTimers();
+          void stopCapture(false).then(() => sendStatus(message));
+          return;
         }
         sendStatus(message);
       } else {
