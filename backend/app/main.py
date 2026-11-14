@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import hashlib
 import logging
 import asyncio
 from datetime import datetime, timezone
@@ -8,8 +9,9 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from pymongo import UpdateOne
+from pymongo.errors import DuplicateKeyError
 import websockets
 
 from .database import connect_database, close_database
@@ -40,13 +42,21 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "study-notes-api", "database": "connected"}
+    try:
+        await app.state.db.command("ping")
+        return {"status": "ok", "service": "study-notes-api", "database": "connected"}
+    except Exception:
+        logger.exception("Database health check failed")
+        raise HTTPException(status_code=503, detail="Database unavailable.")
 
 
 @app.get("/api/capabilities")
 async def capabilities():
     """Expose optional provider availability without leaking credentials."""
     return {
+        "deepgram_enabled": bool(settings.deepgram_api_key),
+        "tavily_enabled": bool(settings.tavily_api_key),
+        "deepseek_enabled": bool(settings.deepseek_api_key),
         "deepgram": bool(settings.deepgram_api_key),
         "tavily": bool(settings.tavily_api_key),
     }
@@ -144,8 +154,11 @@ async def _load_transcript(session_id: str) -> str:
     cursor = app.state.db.transcript_chunks.find(
         {"sessionId": session_id}, {"_id": 0, "text": 1, "timestamp": 1}
     ).sort("timestamp", 1)
-    chunks = await cursor.to_list(length=5000)
-    return "\n".join(item["text"] for item in chunks)
+    chunks = await cursor.to_list(length=20_000)
+    text = "\n".join(item["text"] for item in chunks)
+    if len(text) > settings.max_transcript_chars:
+        raise HTTPException(status_code=413, detail=f"Transcript exceeds the configured {settings.max_transcript_chars:,}-character processing limit. Export or split the lecture into sessions.")
+    return text
 
 
 async def _persist_notes(session_id: str, notes: StudyNotes) -> dict:
@@ -159,6 +172,64 @@ async def _persist_notes(session_id: str, notes: StudyNotes) -> dict:
         {"sessionId": session_id}, {"$set": note_document}, upsert=True
     )
     return {"sessionId": session_id, "notes": notes.model_dump(), "updatedAt": now.isoformat()}
+
+
+@app.get("/api/sessions/{session_id}/export")
+async def export_session(session_id: str, format: str = Query(default="markdown", pattern="^(markdown|json)$")):
+    session = await app.state.db.sessions.find_one({"_id": session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    cursor = app.state.db.transcript_chunks.find(
+        {"sessionId": session_id}, {"_id": 0, "chunkId": 1, "text": 1, "timestamp": 1, "videoTime": 1}
+    ).sort("timestamp", 1)
+    transcript = await cursor.to_list(length=20_000)
+    note_doc = await app.state.db.notes.find_one({"sessionId": session_id}, {"_id": 0})
+    checks = await app.state.db.fact_checks.find({"sessionId": session_id}, {"_id": 0}).sort("checkedAt", -1).to_list(length=500)
+
+    def json_safe(value):
+        if isinstance(value, datetime):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return {key: json_safe(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [json_safe(item) for item in value]
+        return value
+
+    payload = {
+        "session": json_safe(session),
+        "transcript": json_safe(transcript),
+        "notes": json_safe((note_doc or {}).get("notes")),
+        "fact_checks": json_safe(checks),
+    }
+    if format == "json":
+        body = json.dumps(payload, ensure_ascii=False, indent=2)
+        media_type, filename = "application/json; charset=utf-8", f"notetaker-{session_id}.json"
+    else:
+        lines = [f"# {session.get('title', 'Lecture notes')}", "", f"Source: {session.get('sourceUrl', '')}", ""]
+        notes = payload["notes"]
+        if notes:
+            lines.extend(["## Study notes", "", "### Summary", "", notes.get("summary", ""), "", "### Key points", ""])
+            lines.extend(f"- {point}" for point in notes.get("key_points", []))
+            lines.extend(["", "### Concepts", ""])
+            for concept in notes.get("concepts", []):
+                lines.extend([f"#### {concept.get('term', '')}", "", concept.get("explanation", ""), ""])
+            lines.extend(["### Retrieval practice", ""])
+            for question in notes.get("questions", []):
+                lines.extend([f"**Q: {question.get('question', '')}**", "", f"A: {question.get('answer', '')}", ""])
+        lines.extend(["## Transcript", ""])
+        for item in payload["transcript"]:
+            lines.append(f"- [{item.get('timestamp', '')}] {item.get('text', '')}")
+        lines.extend(["", "## Fact-checks", ""])
+        for check in payload["fact_checks"]:
+            lines.extend([f"### {check.get('claim', '')}", "", f"Verdict: {check.get('verdict', 'unverified')} · Confidence: {check.get('confidence', 'low')}", "", check.get("explanation", ""), ""])
+            for source in check.get("sources", []):
+                lines.append(f"- [{source.get('title') or source.get('url')}]({source.get('url')}) — {source.get('snippet', '')}")
+        body = "\n".join(lines)
+        media_type, filename = "text/markdown; charset=utf-8", f"notetaker-{session_id}.md"
+    return Response(content=body, media_type=media_type, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+    })
 
 
 @app.post("/api/sessions/{session_id}/generate-notes")
