@@ -43,6 +43,15 @@ async def health():
     return {"status": "ok", "service": "study-notes-api", "database": "connected"}
 
 
+@app.get("/api/capabilities")
+async def capabilities():
+    """Expose optional provider availability without leaking credentials."""
+    return {
+        "deepgram": bool(settings.deepgram_api_key),
+        "tavily": bool(settings.tavily_api_key),
+    }
+
+
 @app.get("/api/sessions")
 async def list_sessions(limit: int = Query(default=20, ge=1, le=100)):
     cursor = app.state.db.sessions.find(
