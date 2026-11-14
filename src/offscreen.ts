@@ -167,7 +167,7 @@ async function stopCapture(notify = true) {
     socket = null;
     if (current.readyState === WebSocket.OPEN) {
       try { current.send("STOP"); } catch { /* Provider may already be closed. */ }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 1800));
     }
     if (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING) current.close(1000, "Capture stopped");
   }
