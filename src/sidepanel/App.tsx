@@ -13,7 +13,7 @@ type GenerationEvent =
   | { type: "complete"; notes: StudyNotes; metrics: { generation_seconds: number } }
   | { type: "error"; message: string };
 
-const EMPTY_CAPABILITIES: Capabilities = { deepgram: false, tavily: false };
+const EMPTY_CAPABILITIES: Capabilities = { deepgram_enabled: false, tavily_enabled: false, deepseek_enabled: false };
 
 export default function App() {
   const [sessionId, setSessionId] = useState("");
@@ -89,7 +89,7 @@ export default function App() {
         refreshSessions(),
         fetch(apiRef.current + "/api/capabilities")
           .then((response) => response.ok ? response.json() : null)
-          .then((data) => { if (!disposed && data) setCapabilities({ deepgram: Boolean(data.deepgram), tavily: Boolean(data.tavily) }); })
+          .then((data) => { if (!disposed && data) setCapabilities({ deepgram_enabled: Boolean(data.deepgram_enabled ?? data.deepgram), tavily_enabled: Boolean(data.tavily_enabled ?? data.tavily), deepseek_enabled: Boolean(data.deepseek_enabled) }); })
           .catch(() => undefined)
       ]);
     });
@@ -268,7 +268,7 @@ export default function App() {
       onSessionChange={(id) => { void loadSession(id); }}
       onTabChange={setActiveTab}
       onCapture={() => { void (recording ? stopAudioCapture() : startAudioCapture()); }}
-      captureDisabled={busy || (!recording && !capabilities.deepgram)}
+      captureDisabled={busy || (!recording && !capabilities.deepgram_enabled)}
     />
     <div className="flex items-center gap-2 border-b border-zinc-200 bg-white px-3 py-1.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950" role="status">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
@@ -276,7 +276,7 @@ export default function App() {
     <div className="min-h-0 flex-1 overflow-hidden">
       {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length)} busy={busy} deepgramAvailable={capabilities.deepgram}/>}
       {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording)}/></div>}
-      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily)} capabilities={capabilities}/></div>}
+      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily_enabled && capabilities.deepseek_enabled)} capabilities={capabilities}/></div>}
     </div>
     <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span></footer>
   </main>;
