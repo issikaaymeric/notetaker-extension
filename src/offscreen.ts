@@ -36,12 +36,17 @@ async function startCapture(streamId: string, apiBaseUrl: string, sessionId: str
     `/ws/audio/${encodeURIComponent(sessionId)}`;
   socket = new WebSocket(wsUrl);
   socket.binaryType = "arraybuffer";
+  let packetCount = 0;
   socket.onopen = () => {
     sendStatus("Audio capture connected · live transcription active");
     if (!audioContext || !source || !processor) return;
     processor.onaudioprocess = (event) => {
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(toPcm16(event.inputBuffer.getChannelData(0)));
+        packetCount += 1;
+        if (packetCount % 4 === 0) {
+          void chrome.runtime.sendMessage({ type: "AUDIO_PACKET_STATUS", packetCount }).catch(() => undefined);
+        }
       }
     };
     source.connect(processor);
