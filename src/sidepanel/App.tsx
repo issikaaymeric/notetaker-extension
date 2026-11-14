@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
-import {
-  FactChecksView, NotesView, TopBar, TranscriptView
-} from "./components";
+import { CaptureHeader, FactCheckList, NotesDocument, TranscriptFeed } from "./components";
 import type { Capabilities, FactCheck, SessionOption, SourceKind, WorkspaceTab } from "./components";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
