@@ -7,7 +7,7 @@ if (root) {
       p { color: #778198; line-height: 1.5; }
       button { width: 100%; padding: 10px; border: 0; border-radius: 8px; color: white; background: #4f5fd2; font-weight: 700; cursor: pointer; }
     </style>
-    <h2>Study Notes AI</h2>
+    <h2>Notetaker</h2>
     <p>Capture YouTube captions and turn them into study notes.</p>
     <button id="open">Open side panel</button>
   `;

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Study Notes AI",
+  "name": "Notetaker",
   "version": "0.2.0",
   "description": "Capture browser-tab audio or YouTube captions and turn lectures into structured study notes.",
   "permissions": [
@@ -20,7 +20,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Open Study Notes AI"
+    "default_title": "Open Notetaker"
   },
   "side_panel": {
     "default_path": "index.html"
