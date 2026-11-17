@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
-import {
-  FactChecksView, NotesView, TopBar, TranscriptView
-} from "./components";
+import { CaptureHeader, FactCheckList, NotesDocument, TranscriptFeed } from "./components";
 import type { Capabilities, FactCheck, SessionOption, SourceKind, WorkspaceTab } from "./components";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
@@ -358,7 +356,7 @@ export default function App() {
   }
 
   return <main className="flex h-screen min-h-[420px] flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-    <TopBar
+    <CaptureHeader
       sessions={sessions} sessionId={sessionId} sourceTitle={sourceTitle} sourceKind={sourceKind}
       recording={recording} activeTab={activeTab} factCount={factChecks.length}
       onSessionChange={(id) => { void loadSession(id); }}
@@ -370,9 +368,9 @@ export default function App() {
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
     </div>
     <div className="min-h-0 flex-1 overflow-hidden">
-      {activeTab === "transcript" && <TranscriptView entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && capabilities.deepseek_enabled)} busy={busy} deepgramAvailable={capabilities.deepgram_enabled}/>}
-      {activeTab === "notes" && <div className="h-full overflow-auto"><NotesView notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording && capabilities.deepseek_enabled)} deepseekAvailable={capabilities.deepseek_enabled}/></div>}
-      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactChecksView checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily_enabled && capabilities.deepseek_enabled)} capabilities={capabilities}/></div>}
+      {activeTab === "transcript" && <TranscriptFeed entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && capabilities.deepseek_enabled)} busy={busy} deepgramAvailable={capabilities.deepgram_enabled}/>}
+      {activeTab === "notes" && <div className="h-full overflow-auto"><NotesDocument notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording && capabilities.deepseek_enabled)} deepseekAvailable={capabilities.deepseek_enabled}/></div>}
+      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactCheckList checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily_enabled && capabilities.deepseek_enabled)} capabilities={capabilities}/></div>}
     </div>
     <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span>{sessionId && <><span>·</span><button onClick={() => void downloadExport("markdown")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">MD</button><button onClick={() => void downloadExport("json")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">JSON</button></>}</footer>
   </main>;
