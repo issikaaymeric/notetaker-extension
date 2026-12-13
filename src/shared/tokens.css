@@ -1,0 +1,42 @@
+/* Shared design tokens for the side panel and popup.
+   Colors are space-separated RGB triplets so Tailwind can apply alpha. */
+:root {
+  color-scheme: light dark;
+
+  --paper: 255 255 255;
+  --wash: 247 246 242;
+  --ink: 14 14 14;
+  --ink-2: 64 64 64;
+  --ink-3: 104 104 104;
+  --rule: 221 219 212;
+  --rule-strong: 14 14 14;
+
+  /* Semantic accents: only live capture status and fact-check verdicts. */
+  --live: 196 30 30;
+  --v-supported: 21 110 62;
+  --v-contradicted: 180 35 24;
+  --v-mixed: 138 86 0;
+  --v-unverified: 82 82 82;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: 12 12 12;
+    --wash: 24 24 23;
+    --ink: 245 245 242;
+    --ink-2: 205 205 200;
+    --ink-3: 160 160 154;
+    --rule: 52 52 50;
+    --rule-strong: 245 245 242;
+
+    --live: 255 107 107;
+    --v-supported: 94 211 142;
+    --v-contradicted: 255 138 128;
+    --v-mixed: 245 184 75;
+    --v-unverified: 190 190 184;
+  }
+}

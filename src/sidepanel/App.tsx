@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import type { StudyNotes, TranscriptEntry } from "../shared/types";
-import { CaptureHeader, FactCheckList, NotesDocument, TranscriptFeed } from "./components";
-import type { Capabilities, FactCheck, SessionOption, SourceKind, WorkspaceTab } from "./components";
+import { availability, deriveCaptureState, hostnameOf, readError, sourceKindFromUrl } from "./capture";
+import { CapturePanel } from "./CapturePanel";
+import { FactChecks } from "./FactChecks";
+import { Notes } from "./Notes";
+import { Tabs } from "./Tabs";
+import { TopBar } from "./TopBar";
+import { Transcript } from "./Transcript";
+import type {
+  BackendState, CaptionStatus, Capabilities, ExportFormat, FactCheck, SessionOption, SourceKind, WorkspaceTab
+} from "./types";
 
 const DEFAULT_API = "https://notetaker-extension.onrender.com";
+const CAPABILITIES_TIMEOUT_MS = 30_000; // The free hosting tier can take ~30 s to wake from sleep.
+
 type CaptionMessage = TranscriptEntry & { sourceUrl?: string; title?: string };
 type GenerationEvent =
   | { type: "status"; phase: string; message: string }
   | { type: "delta"; text: string }
   | { type: "complete"; notes: StudyNotes; metrics: { generation_seconds: number } }
   | { type: "error"; message: string };
+type StatusLine = { text: string; tone: "info" | "error" };
 
 const EMPTY_CAPABILITIES: Capabilities = { deepgram_enabled: false, tavily_enabled: false, deepseek_enabled: false };
 
@@ -18,25 +30,34 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionOption[]>([]);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [notes, setNotes] = useState<StudyNotes | null>(null);
-  const [status, setStatus] = useState("Ready");
+  const [statusLine, setStatusLine] = useState<StatusLine>({ text: "Ready", tone: "info" });
   const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [generationText, setGenerationText] = useState("");
+  const [generationPhase, setGenerationPhase] = useState("");
   const [recording, setRecording] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("transcript");
   const [sourceTitle, setSourceTitle] = useState("Waiting for a source");
   const [sourceKind, setSourceKind] = useState<SourceKind>("unknown");
   const [sourceUrl, setSourceUrl] = useState("");
   const [audioStatus, setAudioStatus] = useState("");
+  const [caption, setCaption] = useState<CaptionStatus | null>(null);
   const [interimText, setInterimText] = useState("");
   const [packetCount, setPacketCount] = useState(0);
   const [factChecks, setFactChecks] = useState<FactCheck[]>([]);
   const [checkingFacts, setCheckingFacts] = useState(false);
   const [capabilities, setCapabilities] = useState<Capabilities>(EMPTY_CAPABILITIES);
+  const [backend, setBackend] = useState<BackendState>("checking");
+  const [apiHost, setApiHost] = useState(hostnameOf(DEFAULT_API));
   const apiRef = useRef(DEFAULT_API);
+  const backendRef = useRef<BackendState>("checking");
   const sessionRef = useRef<{ sourceUrl: string; id: string } | null>(null);
   const sessionPromiseRef = useRef<{ sourceUrl: string; promise: Promise<string> } | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const seenRef = useRef(new Set<string>());
+
+  const say = useCallback((text: string, tone: StatusLine["tone"] = "info") => setStatusLine({ text, tone }), []);
+  const setBackendState = useCallback((next: BackendState) => { backendRef.current = next; setBackend(next); }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -45,6 +66,29 @@ export default function App() {
       const data = await response.json() as { sessions?: SessionOption[] };
       setSessions(data.sessions || []);
     } catch { /* Keep the workspace usable when history is unavailable. */ }
+  }, []);
+
+  const refreshCapabilities = useCallback(async () => {
+    setBackendState("checking");
+    try {
+      const response = await fetch(apiRef.current + "/api/capabilities", { signal: AbortSignal.timeout(CAPABILITIES_TIMEOUT_MS) });
+      if (!response.ok) throw new Error("Capabilities request failed: " + response.status);
+      const data = await response.json() as Record<string, unknown>;
+      setCapabilities({
+        deepgram_enabled: Boolean(data.deepgram_enabled ?? data.deepgram),
+        tavily_enabled: Boolean(data.tavily_enabled ?? data.tavily),
+        deepseek_enabled: Boolean(data.deepseek_enabled)
+      });
+      setBackendState("online");
+    } catch {
+      setBackendState("offline");
+    }
+  }, [setBackendState]);
+
+  /** The offscreen document is the source of truth for whether capture is really running. */
+  const syncCaptureState = useCallback(async () => {
+    const state = await chrome.runtime.sendMessage({ type: "GET_AUDIO_CAPTURE_STATE" }).catch(() => null) as { active?: boolean } | null;
+    setRecording(Boolean(state?.active));
   }, []);
 
   const loadSession = useCallback(async (id: string) => {
@@ -65,7 +109,7 @@ export default function App() {
       if (selected) {
         setSourceUrl(selected.sourceUrl || "");
         setSourceTitle(selected.title);
-        setSourceKind(selected.sourceUrl?.includes("youtube.com") || selected.sourceUrl?.includes("youtu.be") ? "youtube" : "tab-audio");
+        setSourceKind(sourceKindFromUrl(selected.sourceUrl));
         sessionRef.current = { id, sourceUrl: selected.sourceUrl };
       }
       if (checksResponse?.ok) {
@@ -76,37 +120,35 @@ export default function App() {
         const notesData = await notesResponse.json() as { notes?: StudyNotes | null };
         setNotes(notesData.notes || null);
       } else setNotes(null);
+      setInterimText("");
       setSessionId(id);
       setActiveTab("transcript");
-      setStatus("Session loaded · " + entries.length.toLocaleString() + " transcript segments");
+      say("Session loaded · " + entries.length.toLocaleString() + " transcript segments");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Session could not be loaded.");
+      say(error instanceof Error ? error.message : "Session could not be loaded.", "error");
     } finally { setBusy(false); }
-  }, [sessions]);
+  }, [sessions, say]);
 
   useEffect(() => {
     let disposed = false;
     chrome.storage.local.get(["apiBaseUrl"]).then((data) => {
       if (disposed) return;
       if (typeof data.apiBaseUrl === "string") apiRef.current = data.apiBaseUrl;
-      void Promise.all([
-        refreshSessions(),
-        fetch(apiRef.current + "/api/capabilities")
-          .then((response) => response.ok ? response.json() : null)
-          .then((data) => { if (!disposed && data) setCapabilities({ deepgram_enabled: Boolean(data.deepgram_enabled ?? data.deepgram), tavily_enabled: Boolean(data.tavily_enabled ?? data.tavily), deepseek_enabled: Boolean(data.deepseek_enabled) }); })
-          .catch(() => undefined)
-      ]);
+      setApiHost(hostnameOf(apiRef.current));
+      void Promise.all([refreshSessions(), refreshCapabilities()]);
     });
     const listener = (message: { type?: string; payload?: any; message?: string; packetCount?: number }) => {
       if (message.type === "AUDIO_CAPTURE_STATUS") {
-        const nextStatus = message.message || "";
-        setAudioStatus(nextStatus);
-        if (/stopped|failed|not configured|closed|error/i.test(nextStatus)) setRecording(false);
-        if (/connected|active/i.test(nextStatus)) setRecording(true);
+        const next = message.message || "";
+        setAudioStatus(next);
+        if (/stopped/i.test(next)) setRecording(false);
+        else if (/not configured|session not found|unauthorized|failed|closed|error/i.test(next)) void syncCaptureState();
+        else if (/connected|connecting|captured|active/i.test(next)) setRecording(true);
         return;
       }
       if (message.type === "YOUTUBE_CAPTION_STATUS" && message.payload) {
-        setStatus(message.payload.message || "YouTube captions status changed.");
+        setCaption({ enabled: Boolean(message.payload.enabled), message: message.payload.message || "" });
+        say(message.payload.message || "YouTube captions status changed.");
         return;
       }
       if (message.type === "AUDIO_PACKET_STATUS") {
@@ -120,7 +162,7 @@ export default function App() {
           seenRef.current.add(audio.id);
           setTranscript((current) => [...current, { id: audio.id as string, text: audio.text, timestamp: audio.timestamp }]);
           setInterimText("");
-          setStatus("Audio transcript updated");
+          say("Audio transcript updated");
         } else if (!audio.is_final) setInterimText(audio.text);
         return;
       }
@@ -131,17 +173,24 @@ export default function App() {
       if (seenRef.current.has(entry.id)) return;
       seenRef.current.add(entry.id);
       setTranscript((current) => [...current, entry]);
-      setStatus("Caption received · saving");
+      say("Caption received · saving");
       if (entry.sourceUrl) {
         void ensureSession(entry.sourceUrl, entry.title || "YouTube study session")
           .then((id) => enqueueSave(id, entry))
-          .then(() => { setStatus("Caption saved"); void refreshSessions(); })
-          .catch((error: unknown) => setStatus(error instanceof Error ? error.message : "Automatic transcript saving failed."));
+          .then(() => { say("Caption saved"); void refreshSessions(); })
+          .catch((error: unknown) => say(error instanceof Error ? error.message : "Automatic transcript saving failed.", "error"));
       }
     };
     chrome.runtime.onMessage.addListener(listener);
-    return () => { disposed = true; chrome.runtime.onMessage.removeListener(listener); };
-  }, [refreshSessions]);
+    const onFocus = () => { if (backendRef.current === "offline") void refreshCapabilities(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      disposed = true;
+      chrome.runtime.onMessage.removeListener(listener);
+      window.removeEventListener("focus", onFocus);
+    };
+    // ensureSession/enqueueSave only touch refs and stable setters, so they are intentionally not dependencies.
+  }, [refreshSessions, refreshCapabilities, syncCaptureState, say]);
 
   useEffect(() => {
     let disposed = false;
@@ -253,8 +302,22 @@ export default function App() {
     return task;
   }
 
+  function newSession() {
+    if (recording) return;
+    sessionRef.current = null;
+    sessionPromiseRef.current = null;
+    seenRef.current = new Set();
+    setSessionId(""); setTranscript([]); setNotes(null); setFactChecks([]);
+    setInterimText(""); setPacketCount(0); setAudioStatus(""); setGenerationText(""); setGenerationPhase("");
+    setSourceTitle("Waiting for a source"); setSourceKind("unknown"); setSourceUrl("");
+    setActiveTab("transcript");
+    void chrome.storage.local.remove("activeWorkspaceCache");
+    say("New session. Start capture or turn on YouTube captions.");
+  }
+
   async function startAudioCapture() {
     try {
+      setAudioStatus(""); setPacketCount(0);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.id === undefined || !tab.url) throw new Error("Open the lecture tab before starting capture.");
       if (!tab.url.startsWith("https://") && !tab.url.startsWith("http://")) throw new Error("Chrome can capture audio only from a regular website tab.");
@@ -262,7 +325,7 @@ export default function App() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: tab.title || "Audio lecture", source_url: tab.url })
       });
-      if (!response.ok) throw new Error("Could not create an audio session: " + await response.text());
+      if (!response.ok) throw new Error("Could not create an audio session: " + await readError(response, String(response.status)));
       const session = await response.json() as { id: string };
       sessionRef.current = { sourceUrl: tab.url, id: session.id };
       setSessionId(session.id);
@@ -276,7 +339,7 @@ export default function App() {
       }) as { started: boolean; error?: string };
       if (!result?.started) throw new Error(result?.error || "Could not start tab audio capture.");
       setRecording(true);
-      setStatus("Capturing tab audio · connecting to transcription");
+      say("Capturing tab audio · connecting to transcription");
       void refreshSessions();
     } catch (error) {
       setAudioStatus(error instanceof Error ? error.message : "Audio capture failed.");
@@ -292,18 +355,19 @@ export default function App() {
   async function saveTranscript() {
     if (!sessionId) return;
     setBusy(true);
-    try { await saveQueueRef.current; setStatus("Queued captions saved"); }
-    catch (error) { setStatus(error instanceof Error ? error.message : "Transcript save failed."); }
+    try { await saveQueueRef.current; say("Queued captions saved"); }
+    catch (error) { say(error instanceof Error ? error.message : "Transcript save failed.", "error"); }
     finally { setBusy(false); }
   }
 
   async function generateNotes() {
-    if (!sessionId || transcript.length === 0) { setStatus("Capture lecture content before generating notes."); return; }
-    setBusy(true); setNotes(null); setGenerationText(""); setStatus("Preparing lecture transcript");
+    if (!sessionId || transcript.length === 0) { say("Capture lecture content before generating notes.", "error"); return; }
+    setGenerating(true); setGenerationText(""); setGenerationPhase("Preparing lecture transcript"); setActiveTab("notes");
+    say("Generating notes");
     try {
       await saveQueueRef.current;
       const response = await fetch(apiRef.current + "/api/sessions/" + sessionId + "/generate-notes/stream", { method: "POST" });
-      if (!response.ok || !response.body) throw new Error(await response.text() || "Could not start note generation.");
+      if (!response.ok || !response.body) throw new Error(await readError(response, "Could not start note generation."));
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ""; let completed = false;
       while (true) {
         const result = await reader.read(); if (result.done) break;
@@ -313,15 +377,15 @@ export default function App() {
           const line = rawEvent.split("\n").find((value) => value.startsWith("data:"));
           if (!line) continue;
           const event = JSON.parse(line.slice(5).trim()) as GenerationEvent;
-          if (event.type === "status") setStatus(event.message);
+          if (event.type === "status") setGenerationPhase(event.message);
           else if (event.type === "delta") setGenerationText((current) => current + event.text);
-          else if (event.type === "complete") { completed = true; setNotes(event.notes); setStatus("Notes saved · " + event.metrics.generation_seconds + "s"); }
+          else if (event.type === "complete") { completed = true; setNotes(event.notes); say("Notes saved · " + event.metrics.generation_seconds + "s"); }
           else if (event.type === "error") throw new Error(event.message);
         }
       }
       if (!completed) throw new Error("Generation stream ended before notes were completed. Retry.");
-    } catch (error) { setStatus(error instanceof Error ? error.message : "Note generation failed."); }
-    finally { setBusy(false); }
+    } catch (error) { say(error instanceof Error ? error.message : "Note generation failed.", "error"); }
+    finally { setGenerating(false); }
   }
 
   async function factCheckLecture() {
@@ -329,15 +393,15 @@ export default function App() {
     setCheckingFacts(true);
     try {
       const response = await fetch(apiRef.current + "/api/sessions/" + sessionId + "/fact-check", { method: "POST" });
-      const data = await response.json() as { detail?: string; factChecks?: FactCheck[] };
-      if (!response.ok) throw new Error(data.detail || "Fact-checking failed.");
+      const data = await response.json().catch(() => ({})) as { detail?: string; factChecks?: FactCheck[] };
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Fact-checking failed.");
       setFactChecks(data.factChecks || []);
-      setStatus("Fact-check complete · " + (data.factChecks || []).length + " claims");
-    } catch (error) { setStatus(error instanceof Error ? error.message : "Fact-checking failed."); }
+      say("Fact-check complete · " + (data.factChecks || []).length + " claims");
+    } catch (error) { say(error instanceof Error ? error.message : "Fact-checking failed.", "error"); }
     finally { setCheckingFacts(false); }
   }
 
-  async function downloadExport(format: "markdown" | "json") {
+  async function downloadExport(format: ExportFormat) {
     if (!sessionId) return;
     try {
       const response = await fetch(apiRef.current + "/api/sessions/" + encodeURIComponent(sessionId) + "/export?format=" + format);
@@ -349,29 +413,65 @@ export default function App() {
       anchor.download = "notetaker-" + sessionId + (format === "markdown" ? ".md" : ".json");
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-      setStatus("Session export downloaded");
+      say("Session export downloaded (" + (format === "markdown" ? "Markdown" : "JSON") + ")");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Export failed.");
+      say(error instanceof Error ? error.message : "Export failed.", "error");
     }
   }
 
-  return <main className="flex h-screen min-h-[420px] flex-col overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-    <CaptureHeader
-      sessions={sessions} sessionId={sessionId} sourceTitle={sourceTitle} sourceKind={sourceKind}
-      recording={recording} activeTab={activeTab} factCount={factChecks.length}
-      onSessionChange={(id) => { void loadSession(id); }}
-      onTabChange={setActiveTab}
-      onCapture={() => { void (recording ? stopAudioCapture() : startAudioCapture()); }}
-      captureDisabled={busy || (!recording && !capabilities.deepgram_enabled)}
-    />
-    <div className="flex items-center gap-2 border-b border-zinc-200 bg-white px-3 py-1.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950" role="status">
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"/><span className="min-w-0 truncate">{status}</span>
+  const deepgramAvailability = availability(backend, capabilities.deepgram_enabled);
+  const deepseekAvailability = availability(backend, capabilities.deepseek_enabled);
+  const tavilyAvailability = availability(backend, capabilities.tavily_enabled);
+  const captureState = deriveCaptureState(recording, audioStatus, packetCount);
+
+  const sessionBlock = !sessionId ? "Start a session first."
+    : transcript.length === 0 ? "Capture some transcript first."
+    : recording ? "Stop capture to continue."
+    : null;
+  const notesReason = sessionBlock
+    ?? (deepseekAvailability === "off" ? "DEEPSEEK_API_KEY is missing on the backend."
+    : deepseekAvailability === "offline" ? "The backend is unreachable."
+    : deepseekAvailability === "checking" ? "Checking the backend…"
+    : generating ? "Notes are being generated." : null);
+  const factReason = sessionBlock
+    ?? (tavilyAvailability === "off" ? "TAVILY_API_KEY is missing on the backend."
+    : deepseekAvailability === "off" ? "DEEPSEEK_API_KEY is missing on the backend."
+    : tavilyAvailability === "offline" ? "The backend is unreachable."
+    : tavilyAvailability === "checking" ? "Checking the backend…"
+    : generating ? "Wait for notes to finish." : null);
+
+  return <main className="flex h-full min-h-[420px] flex-col overflow-hidden bg-paper text-ink">
+    <TopBar
+      sessions={sessions} sessionId={sessionId} currentTitle={sourceTitle} recording={recording}
+      backend={backend} capabilities={capabilities} apiHost={apiHost}
+      onSessionChange={(id) => { void loadSession(id); }} onNewSession={newSession}
+      onExport={(format) => { void downloadExport(format); }} onRecheck={() => { void refreshCapabilities(); }}/>
+    <CapturePanel
+      sourceTitle={sourceTitle} sourceKind={sourceKind} captureState={captureState} statusMessage={audioStatus}
+      packetCount={packetCount} caption={caption} recording={recording} audioAvailability={deepgramAvailability}
+      busy={busy} onToggle={() => { void (recording ? stopAudioCapture() : startAudioCapture()); }}/>
+    <Tabs active={activeTab} onChange={setActiveTab} counts={{
+      transcript: transcript.length > 0 ? transcript.length.toLocaleString() : undefined,
+      notes: generating ? "…" : notes ? "✓" : undefined,
+      "fact-checks": factChecks.length > 0 ? String(factChecks.length) : undefined
+    }}/>
+    <div role="tabpanel" id={"panel-" + activeTab} aria-labelledby={"tab-" + activeTab} className="min-h-0 flex-1">
+      {activeTab === "transcript" && <Transcript
+        entries={transcript} interimText={interimText} recording={recording} busy={busy}
+        canGenerate={notesReason === null} generateReason={notesReason}
+        onSave={() => { void saveTranscript(); }} onGenerate={() => { void generateNotes(); }}/>}
+      {activeTab === "notes" && <Notes
+        notes={notes} generating={generating} generationText={generationText} phase={generationPhase}
+        canGenerate={notesReason === null} generateReason={notesReason} availability={deepseekAvailability}
+        onGenerate={() => { void generateNotes(); }}/>}
+      {activeTab === "fact-checks" && <FactChecks
+        checks={factChecks} busy={checkingFacts} canCheck={factReason === null && !busy} checkReason={factReason}
+        sourcesAvailability={tavilyAvailability} analysisAvailability={deepseekAvailability}
+        onCheck={() => { void factCheckLecture(); }}/>}
     </div>
-    <div className="min-h-0 flex-1 overflow-hidden">
-      {activeTab === "transcript" && <TranscriptFeed entries={transcript} interimText={interimText} recording={recording} packetCount={packetCount} audioStatus={audioStatus} onSave={saveTranscript} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && capabilities.deepseek_enabled)} busy={busy} deepgramAvailable={capabilities.deepgram_enabled}/>}
-      {activeTab === "notes" && <div className="h-full overflow-auto"><NotesDocument notes={notes} busy={busy} generationText={generationText} onGenerate={generateNotes} canGenerate={Boolean(sessionId && transcript.length && !recording && capabilities.deepseek_enabled)} deepseekAvailable={capabilities.deepseek_enabled}/></div>}
-      {activeTab === "fact-checks" && <div className="h-full overflow-auto"><FactCheckList checks={factChecks} busy={checkingFacts} onCheck={factCheckLecture} canCheck={Boolean(sessionId && transcript.length && !recording && !busy && capabilities.tavily_enabled && capabilities.deepseek_enabled)} capabilities={capabilities}/></div>}
+    <div role={statusLine.tone === "error" ? "alert" : "status"} className="flex shrink-0 items-center gap-2 border-t border-rule bg-wash px-4 py-1.5 text-meta">
+      {statusLine.tone === "error" && <AlertTriangle size={12} className="shrink-0 text-live" aria-hidden="true"/>}
+      <span className={"min-w-0 truncate " + (statusLine.tone === "error" ? "font-semibold text-live" : "text-ink-3")} title={statusLine.text}>{statusLine.text}</span>
     </div>
-    <footer className="flex items-center justify-center gap-2 border-t border-zinc-200 bg-white px-3 py-2 font-mono text-[9px] text-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"><span>{sessionId ? "SESSION " + sessionId.slice(0, 8) : "NO SESSION"}</span><span>·</span><span>LOCAL WORKSPACE</span>{sessionId && <><span>·</span><button onClick={() => void downloadExport("markdown")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">MD</button><button onClick={() => void downloadExport("json")} className="underline underline-offset-2 hover:text-zinc-800 dark:hover:text-zinc-200">JSON</button></>}</footer>
   </main>;
 }
