@@ -3,11 +3,9 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 
-const colorScheme = window.matchMedia("(prefers-color-scheme: dark)");
-const applySystemAppearance = () => document.documentElement.classList.toggle("dark", colorScheme.matches);
-applySystemAppearance();
-colorScheme.addEventListener("change", applySystemAppearance);
+const container = document.getElementById("root");
+if (!container) throw new Error("Notetaker side panel: #root element is missing.");
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+ReactDOM.createRoot(container).render(
   <React.StrictMode><App /></React.StrictMode>
 );
